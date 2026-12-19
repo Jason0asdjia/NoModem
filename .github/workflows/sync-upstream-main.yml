@@ -1,0 +1,63 @@
+name: Sync upstream main
+
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Jason0asdjia/NoModem' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge upstream while preserving fork workflows
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          if ! git fetch --no-tags https://github.com/jonathanmuller/NoModem.git refs/heads/main; then
+            echo '::warning::Upstream main could not be fetched; the fork was not changed.'
+            exit 0
+          fi
+          if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            echo 'Upstream main is already included.'
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-ff --no-commit FETCH_HEAD; then
+            git rev-parse --verify -q MERGE_HEAD >/dev/null || exit 1
+            conflicts=0
+            while IFS= read -r -d '' path; do
+              conflicts=1
+              case "$path" in
+                .github/workflows/*) ;;
+                *) echo '::error::Non-workflow merge conflict; nothing pushed.'; git merge --abort; exit 1 ;;
+              esac
+            done < <(git diff --name-only --diff-filter=U -z)
+            if [[ "$conflicts" == 0 ]]; then
+              echo '::error::Merge failed for a reason other than workflow conflicts.'
+              git merge --abort
+              exit 1
+            fi
+          fi
+
+          git restore --source=HEAD --staged --worktree -- .github/workflows/
+          git diff --cached --quiet HEAD -- .github/workflows/
+          git commit -m 'chore: merge upstream main (keep fork workflows)'
+          git push origin HEAD:refs/heads/main

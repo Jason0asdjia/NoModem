@@ -62,6 +62,9 @@ idf.py set-target esp32s3
 idf.py build flash monitor      # the board's native USB port, often marked "USB"
 ```
 
+Board with only a USB-UART port (a CH343 or CP2102 chip next to the USB socket, no native USB)? Build with
+`idf.py -D CONSOLE_UART=1 set-target esp32s3`: the `lte>` prompt is then on that port (UART0, 115200 baud).
+
 **2. Check the board** (under half a minute, works anywhere: it uses built-in test signals):
 
 ```
@@ -69,14 +72,17 @@ lte> selftest
 selftest: 30 cells, 0 wrong; noise only: 0 phantoms of 10; per burst: search 41 ms, identify 534 ms
 ```
 
-**3. Scan one band** (about 1.5 minutes; `scan` alone does every band it reaches, about 7 minutes):
+**3. Scan one band** (about 1.5 minutes; `scan` alone does every band it reaches, about 7 minutes. Until a
+cell has given the crystal value, the scanner searches a wider offset and takes about twice as long: about 3 minutes
+for `scan 1`, about 14 for `scan`):
 
 ```
 lte> scan 1
 ```
 
 You get a table like the one above, and the board's crystal is measured and stored for every firmware
-here. Then try `lock 2140.0` for a live signal meter, `xtal` to see the crystal value.
+here. Any key stops a scan early, with the cells found so far. Then try `lock 2140.0` for a live signal meter,
+`xtal` to see the crystal value.
 
 ### Tips
 
@@ -155,7 +161,8 @@ The radio side is always a lab cell connected to the operator's core network, ne
 | ✅ Reconnects by itself when a link ends | |
 | 🧪 20 MHz cells: connects on most tries | |
 
-<sub>Scanner: proven on lab cells; a receive-only run with an antenna is next.</sub>
+<sub>Scanner: proven on lab cells; receive-only runs with an antenna on real networks are in the board reports
+(issues #11, #20).</sub>
 
 ## Connect to a real network (lab)
 

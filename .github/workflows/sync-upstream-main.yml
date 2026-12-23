@@ -42,21 +42,20 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if ! git merge --no-ff --no-commit FETCH_HEAD; then
             git rev-parse --verify -q MERGE_HEAD >/dev/null || exit 1
-            conflicts=0
-            while IFS= read -r -d '' path; do
-              conflicts=1
-              case "$path" in
-                .github/workflows/*) ;;
-                *) echo '::error::Non-workflow merge conflict; nothing pushed.'; git merge --abort; exit 1 ;;
-              esac
-            done < <(git diff --name-only --diff-filter=U -z)
-            if [[ "$conflicts" == 0 ]]; then
-              echo '::error::Merge failed for a reason other than workflow conflicts.'
+            if [[ -z "$(git ls-files --unmerged)" ]]; then
+              echo '::error::Merge failed without any unmerged entries.'
+              git merge --abort
+              exit 1
+            fi
+            if [[ -n "$(git ls-files --unmerged -- . ':(exclude).github/workflows/**')" ]]; then
+              echo '::error::Non-workflow merge conflict; nothing pushed.'
               git merge --abort
               exit 1
             fi
           fi
 
+          # Clear unmerged index entries, including paths absent from the fork.
+          git rm -r -f --ignore-unmatch -- .github/workflows/
           git restore --source=HEAD --staged --worktree -- .github/workflows/
           git diff --cached --quiet HEAD -- .github/workflows/
           git commit -m 'chore: merge upstream main (keep fork workflows)'

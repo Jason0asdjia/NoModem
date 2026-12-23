@@ -1,7 +1,7 @@
 # Getting started
 
 Two ways in: **with just a board** (the cell scanner: receive only, no SIM, works anywhere), then **with a lab**
-(signing in, sockets, 20 MHz: transmits, lab only).
+(signing in, sockets, 20 MHz, the test cell: transmits, lab only).
 
 ## With just a board: the cell scanner
 
@@ -34,8 +34,9 @@ gives you.
 | `scan` | Every 100 kHz of the FDD downlink bands the radio reaches (1840-1880, 1930-2020, 2110-2200, 2350-2360, 2620-2690 MHz); any key stops it (every `scan` form), the table then shows what it found so far |
 | `scan <band>` | One band, e.g. `scan 1` |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
+| `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. No SIB1, so no operator name |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
-| `xtal` / `xtal set <ppb>` / `xtal clear` | Show / store by hand (same value as `ppb` below) / forget the crystal correction |
+| `xtal` / `xtal set <ppb>` / `xtal clear` | Show / store by hand (a value you measured, e.g. with `ppb` below and `lock`) / forget the crystal correction |
 | `selftest` | Made-up cells through the detector: should end with `0 wrong` and `0 phantoms` |
 | `diag <MHz>` | One raster point with every step of the search printed (the crystal value is not stored) |
 | `ppb <value>` | Sets the crystal correction (ppb, positive when the board's clock runs high) until the next reset, without storing it: for a board whose cells never give a MIB. A steady `lock` offset of +46.9 kHz at 2137.5 MHz is `ppb -21941` |
@@ -77,19 +78,18 @@ starts with a ±50 kHz search (any board), then narrows to ±15 kHz once the cry
 
 ### The cell
 
-A build signs in to one cell only. Out of the box that is an **example cell** with made-up values (cell numbers,
-network code and SIB2 from srsRAN's example settings, frequencies at the band centres, below): it builds and
-starts, but finds no cell. Put your cell's values in
+A 10 MHz build signs in on one frequency only (the 20 MHz console looks for its cell itself). Out of the box that is a
+made-up **example cell** at the band centre: it builds and starts, but finds no cell. Put your cell's frequency in
 first ("Your cell" below).
 
 | | 10 MHz (example `apps/lte_sockets`) | 20 MHz (`apps/mhz20`, experimental) |
 |---|---|---|
-| Band | band 1 (example: 2140 / 1950 MHz, EARFCN 300) | band 7 (example: 2655 / 2535 MHz, EARFCN 3100) |
-| Cell number (PCI) | any (example 1), tables made for it | any (example 2), tables made for it |
+| Band | band 1 (example: 2140 / 1950 MHz, EARFCN 300) | any FDD band the S3 tunes (lab: band 7); downlink found by a scan or given on the console, uplink from SIB1's band |
+| Cell number (PCI) | any: found on the chip (reference signals), tables made on the chip | any: found on the chip (PSS/SSS), tables made on the chip |
 | Bandwidth | 50 PRB (10 MHz) | 100 PRB (20 MHz) |
-| Ports, PHICH | two ports, normal CP, PHICH normal, Ng = 1 | the same |
-| Network code (PLMN) | read from the cell | a build setting, for the keys only (example 001/01) |
-| Random access | read from the cell: preamble made on the chip for its root sequence and zone (any), kept in the `prach` flash partition; PRACH configurations 0-15 (format 0) | PRACH configuration 3; `prach20.bin` made for the cell's root sequence and zone (example 128 and 5); the other SIB2 values are build settings |
+| Ports, PHICH | two ports, normal CP, PHICH normal, Ng = 1 | two ports, normal CP, PHICH normal, any Ng (from the MIB) |
+| Network code (PLMN) | read from the cell | read from the cell |
+| Random access | read from the cell: preamble made on the chip for its root sequence and zone (any), kept in the `prach` flash partition; PRACH configurations 0-15 (format 0) | the same; SIB2 read again when SIB1's valueTag changes |
 
 On the 10 MHz cell the preamble follows the cell: the first sign-in after a change makes it (about a second,
 once; the console says "preamble made for the tower's settings") and the next sign-in uses it.
@@ -103,10 +103,7 @@ yours, and **never commit or publish your real ones** (`git update-index --skip-
 ```
 private/
 ├── lab_cell/                your cell (next section)
-│   ├── sdkconfig.cell       its values: frequencies, cell number, network code, crystal
-│   ├── pdcch_regs.h         10 MHz tables for its cell number
-│   ├── l20_tables.h         20 MHz tables (only for apps/mhz20)
-│   └── prach20.bin          20 MHz preamble (only for apps/mhz20)
+│   └── sdkconfig.cell       its values: frequencies, crystal
 ├── sim/profile.txt          your SoftSIM profile, one line of hex ("The SIM" below)
 ├── board_mac                optional: your board's MAC, so the lab scripts find its port
 └── privacy_terms.txt        optional: words scripts/lab/privacy_scan.sh must never find in public files
@@ -115,67 +112,32 @@ private/
 Steps:
 
 1. Open the files in `private/`: each holds an example of what goes there.
-2. Run the scanner on your cell (`scan`, or `lock <MHz>`): it gives the downlink frequency, the cell number
-   (PCI) and the network code (PLMN) for `sdkconfig.cell`, and stores the board's crystal value.
-3. Write `sdkconfig.cell` and make the tables ("Your cell" below).
+2. Run the scanner on your cell (`scan`, or `lock <MHz>`): it gives the downlink frequency for `sdkconfig.cell` and
+   stores the board's crystal value.
+3. Write `sdkconfig.cell` ("Your cell" below).
 4. Put the SoftSIM profile in `private/sim/profile.txt` ("The SIM" below).
 5. Build with `LTE_SOCKETS_LAB=1` ("Build and flash the example" below).
 
 ### Your cell
 
-The cell's values are build settings (`menuconfig` → "LTE cell and board", and "LTE 20 MHz cell" for
-`apps/mhz20`), and a few tables are made for its cell number. Keep them together in one folder,
-`private/lab_cell/` (your values stay unpublished):
-
-| File | What |
-|---|---|
-| `sdkconfig.cell` | The values (template below) |
-| `pdcch_regs.h` | 10 MHz tables: `cell_tables regs <PCI> 50` |
-| `l20_tables.h` | 20 MHz tables: `cell_tables regs <PCI> 100` |
-| `prach20.bin` | 20 MHz preamble: `cell_tables prach <rootSequenceIndex> <zeroCorrelationZoneConfig>` (the cell's SIB2) |
-
-`sdkconfig.cell` (the example cell's values; frequencies in whole MHz; one setting per line, no comments after a
-value):
+The 10 MHz cell's frequencies are build settings (`menuconfig` → "LTE cell and board"; `apps/mhz20` needs none of this).
+Keep yours in `private/lab_cell/sdkconfig.cell`, unpublished (whole MHz; one setting per line, no comments after a value):
 
 ```
-CONFIG_LTE_CELL_DIR="private/lab_cell"
 CONFIG_LTE_CELL_DL_MHZ=2140
 CONFIG_LTE_CELL_UL_MHZ=1950
-CONFIG_LTE_CELL_PCI=1
-CONFIG_LTE_CELL_N1_PUCCH_AN=12
-CONFIG_LTE_CELL_NRB_CQI=1
-CONFIG_LTE_CELL_DELTA_SHIFT=1
-CONFIG_LTE_CELL_MCC=1
-CONFIG_LTE_CELL_MNC=1
-CONFIG_LTE_CELL_MNC_DIGITS=2
-CONFIG_LTE_BOARD_XTAL_PPB=0
-CONFIG_LTE20_CELL_DL_MHZ=2655
-CONFIG_LTE20_CELL_UL_MHZ=2535
-CONFIG_LTE20_CELL_PCI=2
-CONFIG_LTE20_CELL_PRACH_RB=4
-CONFIG_LTE20_CELL_NRB_CQI=1
-CONFIG_LTE20_CELL_N1_PUCCH_AN=12
-CONFIG_LTE20_CELL_DELTA_SHIFT=1
-CONFIG_MHZ20_XTAL_PPB=0
 ```
 
-The PLMN (MCC, MNC) must be exact for the 20 MHz path: it never reads the cell's SIB1 and puts this value in
-the keys. `PRACH_RB`, `NRB_CQI`, `N1_PUCCH_AN` and `DELTA_SHIFT` are the cell's SIB2 values (prach-FreqOffset,
-nRB-CQI, n1PUCCH-AN, deltaPUCCH-Shift); the 10 MHz ones (`LTE_CELL_N1_PUCCH_AN`, `NRB_CQI`, `DELTA_SHIFT`) are only
-used until the cell's SIB2 is read.
+Only if you need them:
 
-The tables come from `scripts/cell_tables.c`, built once on the PC against srsRAN 4G (built in its `build/`
-folder; the command is at the top of the file):
+| Setting | What |
+|---|---|
+| `CONFIG_LTE_CELL_PCI` | Sign in to this cell number only; without it the board takes the cell it finds on the frequency |
+| `CONFIG_LTE_BOARD_XTAL_PPB` | The crystal correction, instead of the scanner's stored value |
 
-```sh
-./cell_tables regs 1 50 > private/lab_cell/pdcch_regs.h
-./cell_tables regs 2 100 > private/lab_cell/l20_tables.h
-./cell_tables prach 128 5 > private/lab_cell/prach20.bin
-```
-
-Then build with `LTE_SOCKETS_LAB=1` (or `MHZ20_LAB=1` for `apps/mhz20`) in the environment, in a new build
-folder: the build adds `sdkconfig.lab` (the radio may transmit) and `private/lab_cell/sdkconfig.cell`, and stops
-without them. A table that is missing, or made for another cell number, stops the build too.
+Then build with `LTE_SOCKETS_LAB=1` in the environment, in a new build folder: the build adds `sdkconfig.lab` (the
+radio may transmit) and `private/lab_cell/sdkconfig.cell`, and stops without them (`MHZ20_LAB=1` for `apps/mhz20`
+adds only `sdkconfig.lab`).
 `scripts/lab/build.sh` does this for the lab builds.
 
 ### The SIM
@@ -228,7 +190,7 @@ every reset or flash: the board forgets the SIM. Don't use `idf.py monitor` for 
 way resets the S3 and erases the SIM again.
 
 The example then signs in, prints the address, does a DNS lookup, one UDP and one TCP exchange with the
-network's DNS server, waits for a link to end and a new sign-in, sends UDP again, and stops. A good run prints, near the end:
+network's DNS server, stops the library and starts it again, sends UDP on the new link, and stops. A good run prints, near the end:
 
 ```
 lte_sockets: done: lookup OK, udp OK, tcp OK, after link loss OK
@@ -236,8 +198,11 @@ lte_sockets: done: lookup OK, udp OK, tcp OK, after link loss OK
 
 Typical: an address after 5 to 10 s. Failed sign-ins in between are normal; the library retries by itself.
 
-20 MHz: in `apps/mhz20`, after loading the SIM, type `a20 attach 8 4 10000 i-am-cabled` in the same window
-(8 tries; the last word confirms the board is cabled). It prints how far each try got.
+20 MHz: in `apps/mhz20`, after loading the SIM, type `a20 attach 8 4 10000 i-am-cabled` in the same window (8 tries per
+cell; the last word confirms the board is cabled). It starts on the last cell that worked, else it scans (about half a
+minute, or some 5 minutes when no carrier is on a whole MHz) and tries the 20 MHz cells it hears, the strongest first. It
+reads each cell's settings by itself and prints how far each try got. To name the cell, put its downlink in MHz before
+the last word: `a20 attach 8 4 10000 2650 i-am-cabled`.
 
 ### Crystal correction
 
@@ -272,3 +237,59 @@ The 20 MHz console adjusts by itself within about ±2 ppm of its starting value 
 | "access not confirmed by the tower" | Radio: the cell's answer to the first message never came (crystal, attenuation) |
 | "the SIM keys were not accepted" / "the network refused the subscriber" | The core network doesn't know the SIM |
 | "attached, but no data connection" | The core network has no default APN for this SIM |
+
+## The test cell
+
+`apps/cell_tower` makes one ESP32-S3 a small LTE test cell. It is experimental: what works and what does not is in the
+[README](../README.md#a-test-cell-on-one-board-lab).
+
+> **Shielded lab or licence only.** The board sends nothing until it is built with `CELL_TOWER_LAB=1` **and** gets a
+> start command. Cable it first. Phones on this cell cannot
+> make calls, **also no emergency calls**: use only test phones, and keep all others out of its reach.
+
+You need:
+
+| What | Notes |
+|---|---|
+| An ESP32-S3 board | As for the phone side. Run the scanner on it once near a real cell first: the test cell uses the stored crystal value, and phones ignore a cell that is too far off frequency. |
+| A cable and attenuators | Between the board's antenna port and the phone or modem under test, inside the shielded lab. |
+| A test device with LTE band 1 | Tested with one Android phone. |
+| A test SIM whose keys you know | A programmable SIM with IMSI, K and OPc. The network code must be a test or private one (MCC 001 or 999); with any other the cell refuses to start. |
+
+Build and flash it (no files in `private/` are needed; the cell is fixed: 2140 MHz down, 1950 MHz up, 10 MHz wide):
+
+```sh
+cd apps/cell_tower
+export CELL_TOWER_LAB=1      # transmit allowed: lab only
+idf.py set-target esp32s3
+idf.py build flash
+```
+
+This standard build is made for a normal phone. Our own S3 phone (`apps/lte_sockets`) cannot sign in to it yet: that
+worked only with a special lab build of the cell ([Roadmap](roadmap.md)).
+
+Without `CELL_TOWER_LAB=1` the board refuses to start the cell. Set it before the first `set-target`, in a new build
+folder. The cell stops by itself after 30 minutes; reset the board and start it again for more.
+
+Start it: open the board's serial port in a terminal and send one line with the card's values, separated by spaces (a second card can follow on the same line):
+
+```
+r <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
+```
+
+The board does not print the values and keeps them in RAM only, so send the line again after every reset. Your terminal
+program may keep a log: these are your SIM's keys. The cell takes its network code from the first card, and stays
+silent until it gets the line. `x` with a number
+right behind it (`x-5000`) stores a crystal value in ppb by hand.
+
+On the phone, add an APN for the test network (any name): some phones never try to sign in without one. Then turn
+airplane mode off and wait: finding the cell can take more than a minute. A good sign-in prints:
+
+```
+auth: subscriber matched, STATUS then Authentication Request (1), frame ...
+auth: RES verified (1), frame ...
+attach: complete, the UE has its address (1), frame ...
+```
+
+The checks that need no radio run on a Linux PC: `components/tower/core/host/build.sh run` (sign-in) and
+`components/tower/enb/host/run.sh` (radio side).

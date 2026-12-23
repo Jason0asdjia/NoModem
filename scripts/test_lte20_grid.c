@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Host check: cc -std=c11 -Icomponents/lte20 scripts/test_lte20_grid.c && ./a.out */
+/* Host check: cc -std=c11 -Icomponents/modem/lte20 scripts/test_lte20_grid.c && ./a.out */
 #include <assert.h>
 #include <stdio.h>
 

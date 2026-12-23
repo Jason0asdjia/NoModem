@@ -19,12 +19,18 @@ measures the board's crystal. No SIM, no lab. The firmware contains no transmit 
 <ol>
 <li>Use Chrome or Edge on a computer. Plug the board into its native USB port (often marked "USB").</li>
 <li>Press the button and pick the board's port.</li>
-<li>Then press "Logs &amp; console" (or open any serial terminal) and type <code>scan</code> at the <code>lte&gt;</code> prompt.</li>
+<li>Then press "Logs &amp; console" (or open any serial terminal) and type <code>scan</code> at the <code>lte&gt;</code> prompt
+(<code>nr</code> looks for 5G cells; new, little tested).</li>
 </ol>
 <esp-web-install-button manifest="manifest.json">
   <span slot="unsupported">This browser cannot flash boards: use Chrome or Edge on a computer.</span>
   <span slot="not-allowed">Flashing needs a secure page (https).</span>
 </esp-web-install-button>
+<p>Firmware: <b id="version">latest main</b>, built automatically from the project's main branch.</p>
+<script type="module">
+const m = await (await fetch("manifest.json", { cache: "no-store" })).json();
+document.getElementById("version").textContent = m.version;
+</script>
 <p>When it asks whether to erase the device, leave the box unticked: the crystal value measured earlier then stays.</p>
 <p>Board with only a USB-UART port (a CH343 or CP2102 chip, no native USB)? It flashes fine, but this build has
 its prompt on the native USB: build it yourself with <code>idf.py -D CONSOLE_UART=1 set-target esp32s3</code> (README).</p>

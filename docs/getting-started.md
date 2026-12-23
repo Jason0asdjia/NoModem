@@ -12,7 +12,7 @@ part of LTE is allowed in most countries; check your local rules.
 You need any ESP32-S3 board with 4 MB flash or more (a WROOM dev kit is the easiest) and its native USB port (often marked "USB"). The PCB
 antenna hears strong cells; a "-1U" kit with an external antenna hears more.
 
-**Flash it** from the browser: open the project's flash page (`docs/flash/`, published with the releases) in
+**Flash it** from the browser: open the [flash page](https://jonathanmuller.github.io/NoModem/) in
 Chrome or Edge, plug the board in, press Install (leave "erase" unticked to keep a stored crystal value). Or build
 it with ESP-IDF v6.1.1:
 
@@ -35,7 +35,7 @@ gives you.
 | `scan <band>` | One band, e.g. `scan 1` |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
-| `xtal` / `xtal clear` | Show / forget the stored crystal correction |
+| `xtal` / `xtal set <ppb>` / `xtal clear` | Show / store by hand (same value as `ppb` below) / forget the crystal correction |
 | `selftest` | Made-up cells through the detector: should end with `0 wrong` and `0 phantoms` |
 | `diag <MHz>` | One raster point with every step of the search printed (the crystal value is not stored) |
 | `ppb <value>` | Sets the crystal correction (ppb, positive when the board's clock runs high) until the next reset, without storing it: for a board whose cells never give a MIB. A steady `lock` offset of +46.9 kHz at 2137.5 MHz is `ppb -21941` |
@@ -43,9 +43,11 @@ gives you.
 | `heap` | Free internal RAM, its low point, and the unused stack of the scan task |
 
 **The table:** frequency, band, cell number (PCI), FDD or TDD, width and antenna ports (from the cell's MIB),
-signal (dB, relative to this board's input) and SNR. For 10 MHz cells with 2 ports, `details` shows the cell's
-SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity. Other widths say `details: 10 MHz
-cells only for now`. TDD cells are listed as not supported; extended-CP cells (rare) may be missed. Every cell also gets one `JSON` line.
+signal (dB, relative to this board's input) and SNR. For 10, 15 and 20 MHz FDD cells with 2 or 4 ports, `details`
+shows the cell's SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity. 15 and 20 MHz need
+a board with PSRAM (`details: 15/20 MHz cells need a board with PSRAM`). Other widths say `details: 10, 15 and 20
+MHz cells only for now`; 1-port cells say `details: 2- and 4-port cells only for now`. TDD cells are listed as not
+supported; extended-CP cells (rare) may be missed. Every cell also gets one `JSON` line.
 A very strong cell (for example one cabled to the board) also reaches the radio 16, 32 or 48 MHz away from its
 frequency, because the 16 MS/s capture folds them onto each other. The scanner re-checks every cell it finds with a
 40 MS/s capture, where such copies land elsewhere, and lists only the real one.

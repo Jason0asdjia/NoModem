@@ -12,6 +12,7 @@
 
 #include "board_xtal.h"
 #include "lab_shell.h"
+#include "lte_phy_internal.h"
 #include "scan.h"
 #include "sdr_os.h"
 
@@ -87,17 +88,33 @@ static void cmd_scan(char **w, int n)
 	calibrate();
 }
 
-/* xtal: the stored crystal value; xtal clear: forget it (the next scan measures again). */
+/* xtal: show stored crystal; xtal set <ppb>: store and apply; xtal clear: forget it. */
 static void cmd_xtal(char **w, int n)
 {
 	int32_t ppb;
 	if (n == 2 && !strcmp(w[1], "clear")) {
 		g_stored = false;
+		(void)esp_sdr_set_freq_corr_ppb(0); /* a wrong value typed by hand must not spoil the next scan */
 		P("xtal: %s\n", board_xtal_clear() == 0 ? "cleared; the next scan measures it again" : "clear failed");
-	} else if (board_xtal_load(&ppb) == 0) {
-		P("xtal: %ld ppb (stored)\n", (long)ppb);
+	} else if (n == 3 && !strcmp(w[1], "set")) {
+		char *end;
+		const long v = strtol(w[2], &end, 10);
+		if (end == w[2] || *end || v < -ESP_SDR_FREQ_CORR_MAX_PPB || v > ESP_SDR_FREQ_CORR_MAX_PPB) {
+			P("xtal: give a whole number within +-%d ppb\n", ESP_SDR_FREQ_CORR_MAX_PPB);
+		} else if (board_xtal_store((int32_t)v) != 0) {
+			P("xtal: NOT stored (NVS error)\n");
+		} else {
+			g_stored = true;
+			(void)esp_sdr_set_freq_corr_ppb((int32_t)v);
+			P("xtal: %ld ppb (stored)\n", v);
+		}
+	} else if (n == 1) {
+		if (board_xtal_load(&ppb) == 0)
+			P("xtal: %ld ppb (stored)\n", (long)ppb);
+		else
+			P("xtal: nothing stored yet; a scan that finds a cell measures it\n");
 	} else {
-		P("xtal: nothing stored yet; a scan that finds a cell measures it\n");
+		P("usage: xtal [set <ppb> | clear]\n");
 	}
 }
 
@@ -130,8 +147,11 @@ static bool run(char **w, int n)
 	else if (!strcmp(w[0], "gain") && n == 2) P("gain %s: %d\n", w[1], esp_sdr_rx_set_gain(atoi(w[1])));
 	else if (!strcmp(w[0], "ppb") && n == 2) P("ppb %s: %d\n", w[1], esp_sdr_set_freq_corr_ppb(atoi(w[1])));
 	else if (!strcmp(w[0], "heap"))
-		P("heap int_free=%u int_min=%u stack_unused=%u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-		  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+		P("heap int_free=%u int_min=%u int_largest=%u psram_free=%u stack_unused=%u\n",
+		  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+		  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+		  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+		  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL));
 	else return false;
 	return true;
 }
@@ -146,15 +166,17 @@ static void scan_task(void *arg)
 	P("cell_scan %s idf %s reset=%d (receive only)\n", build_stamp, IDF_VER, (int)esp_reset_reason());
 	int32_t ppb = 0;
 	g_stored = board_xtal_load(&ppb) == 0;
-	int rc = esp_sdr_set_freq_corr_ppb(ppb);
+	/* The decoders' 27 KB work arena first, while the internal heap is still in one piece. */
+	int rc = pusch_arena_init();
+	if (rc == 0) rc = esp_sdr_set_freq_corr_ppb(ppb);
 	if (rc == 0) rc = esp_sdr_init();
 	if (rc == 0) rc = esp_sdr_rx_set_lpf(0);
 	if (rc == 0) rc = esp_sdr_rx_set_gain(40);
 	if (rc == 0) rc = scan_init();
 	g_start_rc = rc;
 	if (rc != 0) P("cell_scan: start failed (%d)\n", rc);
-	else P("cell_scan: ready; crystal %ld ppb (%s). Commands: scan [band | from to], lock <MHz> [PCI], xtal [clear], "
-	       "selftest, diag <MHz>\n", (long)ppb, g_stored ? "stored" : "not measured yet");
+	else P("cell_scan: ready; crystal %ld ppb (%s). Commands: scan [band | from to], lock <MHz> [PCI], "
+	       "xtal [set <ppb> | clear], selftest, diag <MHz>\n", (long)ppb, g_stored ? "stored" : "not measured yet");
 	static const struct lab_shell shell = {build_stamp, no_sim, sim_none, sim_clear, run};
 	lab_shell_run(&shell);
 }

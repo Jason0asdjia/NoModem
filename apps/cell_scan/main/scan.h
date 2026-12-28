@@ -67,8 +67,6 @@ struct nr_found {
 	float hz;		/* the cell's frequency less what the radio was asked for */
 };
 const struct nr_found *nr_scan_found(int *n);
-/* The band of a downlink frequency (the common one when bands overlap), 0 if none. */
-int scan_band(int32_t khz);
 
 /* The crystal: the strongest cell's offset measured again (4 subframes); 0 and *ppb, or -1 (no cell with a MIB). */
 int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which);

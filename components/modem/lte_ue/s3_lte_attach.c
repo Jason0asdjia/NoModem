@@ -7,14 +7,16 @@
 
 int s3_lte_attach_srb1(const struct s3_lte_attach_request *request, uint8_t *pdcp, size_t capacity)
 {
-	if (request->transaction > 3 || strnlen(request->imsi, 16) != 15 || strspn(request->imsi, "0123456789") != 15) return -EINVAL;
+	const char *digit = request->imsi;
+	const size_t digits = strnlen(digit, 16);
+	if (request->transaction > 3 || digits < 6 || digits > 15 || strspn(digit, "0123456789") != digits) return -EINVAL;
 
 	enum { pdn_header = 4, pdn_at = 21 };
 	/* PCO (TS 24.008 10.5.6.3): PPP config protocol, DNS server IPv4 request. */
 	static const uint8_t pco_dns[] = {0x27, 4, 0x80, 0x00, 0x0d, 0x00};
 	uint8_t nas[pdn_at + sizeof(pco_dns)] = {
 		0x07, 0x41, 0x71, /* Plain EPS Attach Request with no NAS key set. */
-		8, 0x09, 0, 0, 0, 0, 0, 0, 0, /* Odd-length BCD IMSI. */
+		8, 0x01, 0, 0, 0, 0, 0, 0, 0, /* BCD IMSI, room for 15 digits. */
 		2, request->eea_algorithms, request->eia_algorithms,
 		0, 5, /* ESM container length. */
 		0x02, 0x01, 0xd0, 0x11, 0xd1, /* Initial IPv4 PDN with protected ESM info. */
@@ -26,13 +28,18 @@ int s3_lte_attach_srb1(const struct s3_lte_attach_request *request, uint8_t *pdc
 		nas[pdn_at - pdn_header - 1] = pdn_header + sizeof(pco_dns);
 		size = sizeof(nas);
 	}
+	/* TS 24.301 9.9.3.12: bit 4 marks an odd count, an even one ends in the filler 0xf. */
+	nas[3] = (uint8_t)(digits / 2 + 1);
+	nas[4] |= (uint8_t)((digit[0] - '0') << 4 | (digits % 2 ? 8 : 0));
+	for (unsigned i = 1; i < digits; i += 2) {
+		nas[5 + i / 2] = (uint8_t)((digit[i] - '0') | (i + 1 < digits ? digit[i + 1] - '0' : 0xf) << 4);
+	}
+	const size_t unused = 8U - nas[3];
+	memmove(nas + 12 - unused, nas + 12, size - 12);
+	size -= unused;
 	if (capacity < size + 3 + 5) return -ENOSPC;
 	memset(pdcp, 0, size + 3 + 5);	/* PDCP sequence number 0, MAC-I 0 */
 	uint8_t *out = pdcp + 1;
-
-	const char *digit = request->imsi;
-	nas[4] |= (uint8_t)(digit[0] - '0') << 4;
-	for (unsigned i = 1; i < 15; i += 2) nas[5 + i / 2] = (digit[i] - '0') | ((digit[i + 1] - '0') << 4);
 
 	/* UPER leaves the NAS length and octets one bit short of alignment; the final zero is padding. */
 	out[0] = 0x20U | (request->transaction << 1);

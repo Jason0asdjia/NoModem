@@ -15,6 +15,7 @@
 
 #include "lab_shell.h"
 #include "lte_phy_internal.h"
+#include "bands.h"
 #include "scan.h"
 #include "sdr_os.h"
 
@@ -78,13 +79,7 @@ static void cmd_scan(char **w, int n)
 			P("scan: '%s' is not a band number (scan [band | from to], e.g. scan 1 or scan 2110 2170)\n", w[1]);
 			return;
 		}
-		r[0][0] = r[0][1] = 0;
-		for (int32_t k = 1840000; k <= 2780000; k += 100)
-			if (scan_band(k) == band) {
-				if (!r[0][0]) r[0][0] = k;
-				r[0][1] = k;
-			}
-		if (!r[0][0]) {
+		if (!scan_band_range(band, r[0])) {
 			P("scan: band %ld is not an FDD band this radio reaches\n", band);
 			return;
 		}
@@ -188,7 +183,8 @@ static void scan_task(void *arg)
 	int rc = pusch_arena_init();
 	if (rc == 0) rc = esp_sdr_set_freq_corr_ppb(ppb);
 	if (rc == 0) rc = esp_sdr_init();
-	if (rc == 0) rc = esp_sdr_rx_set_lpf(0);
+	/* About 21 MHz wide: a 20 MHz cell passes. At 0 (69 MHz) carriers 16 and 32 MHz away fold onto the PBCH. */
+	if (rc == 0) rc = esp_sdr_rx_set_lpf(32);
 	if (rc == 0) rc = esp_sdr_rx_set_gain(40);
 	if (rc == 0) rc = scan_init(NULL);
 	g_start_rc = rc;

@@ -32,7 +32,7 @@ gives you.
 | Command | What |
 |---|---|
 | `scan` | Every 100 kHz of the FDD downlink bands the radio reaches (1840-1880, 1930-2020, 2110-2200, 2350-2360, 2620-2690 MHz); any key stops it (every `scan` form), the table then shows what it found so far |
-| `scan <band>` | One band, e.g. `scan 1` |
+| `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
 | `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. No SIB1, so no operator name |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |

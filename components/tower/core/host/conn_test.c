@@ -764,7 +764,7 @@ int main(void)
 
 	printf("\n--- A card of PLMN 999-70: the tower's PLMN is the card's\n");
 	struct tower_sub card = sub;
-	strcpy(card.imsi, "999700000000001");
+	strcpy(card.imsi, "99970000000001");	/* 14 digits: an even count */
 	strcpy(ue.sim.imsi, card.imsi);
 	net_999 = net_eea2;
 	check(tower_plmn(card.imsi, net_999.plmn) == 0 && !memcmp(net_999.plmn, "\x99\xf9\x07", 3), "PLMN 99 f9 07 from the IMSI");

@@ -786,6 +786,15 @@ static void srb1_deliver(void *context, const uint8_t *sdu, size_t size)
 	rx->pdus++;
 }
 
+static void srb2_deliver(void *context, const uint8_t *sdu, size_t size)
+{
+	struct s3_lte_srb1_rx *rx = context;
+	uint8_t *record = rx->queue + rx->queue_used;
+	const unsigned before = rx->pdus;
+	srb1_deliver(context, sdu, size);
+	if (rx->pdus != before) record[0] |= S3_LTE_SRB2_PDU >> 8;
+}
+
 int s3_lte_srb1_rx_mac(struct s3_lte_srb1_rx *rx, const uint8_t *pdu, size_t size,
 		       struct s3_lte_srb1_rx_result *result)
 {
@@ -797,13 +806,14 @@ int s3_lte_srb1_rx_mac(struct s3_lte_srb1_rx *rx, const uint8_t *pdu, size_t siz
 	if (mac.ta_present) result->ta = (int8_t)mac.ta_command;
 	for (int i = 0; i < sdus; i++) {
 		const struct s3_lte_dl_sdu *sdu = &mac.sdu[i];
-		if (sdu->lcid != S3_LTE_LCID_SRB1 || sdu->size == 0) continue;
+		const bool srb2 = rx->srb2 && sdu->lcid == S3_LTE_LCID_SRB1 + 1;
+		if ((sdu->lcid != S3_LTE_LCID_SRB1 && !srb2) || sdu->size == 0) continue;
 		if (s3_lte_rlc_is_data(sdu->bytes, sdu->size)) {
-			const int rc = s3_lte_rlc_am_rx_pdu(&rx->rlc, sdu->bytes, sdu->size, srb1_deliver, rx);
+			const int rc = s3_lte_rlc_am_rx_pdu(srb2 ? &rx->rlc2 : &rx->rlc, sdu->bytes, sdu->size, srb2 ? srb2_deliver : srb1_deliver, rx);
 			/* An error stays visible beside a good PDU */
 			if (result->rlc >= 0) result->rlc = (int8_t)(rc < 0 ? rc : result->rlc + rc);
 			result->kind |= S3_LTE_SRB1_RX_DATA;
-		} else if (s3_lte_rlc_status_parse(sdu->bytes, sdu->size, &result->status) == 0) {
+		} else if (!srb2 && s3_lte_rlc_status_parse(sdu->bytes, sdu->size, &result->status) == 0) {
 			result->kind |= S3_LTE_SRB1_RX_STATUS;
 		}
 	}
@@ -820,7 +830,7 @@ uint8_t *s3_lte_srb1_rx_peek(struct s3_lte_srb1_rx *rx, size_t *size)
 void s3_lte_srb1_rx_pop(struct s3_lte_srb1_rx *rx)
 {
 	if (!rx || !rx->pdus || rx->queue_used < 2) return;
-	size_t used = 2U + ((size_t)rx->queue[0] << 8 | rx->queue[1]);
+	size_t used = 2U + ((size_t)(rx->queue[0] & 0x7fU) << 8 | rx->queue[1]);
 	if (used > rx->queue_used) used = rx->queue_used;
 	memmove(rx->queue, rx->queue + used, rx->queue_used - used);
 	memset(rx->queue + rx->queue_used - used, 0, used);

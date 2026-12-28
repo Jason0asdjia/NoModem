@@ -28,7 +28,7 @@ uint64_t nr_air_cycle(const struct nr_air *l, int n);
 float nr_air_up_hz(const struct nr_air *l, int mhz);
 /* Slot n, as nr_radio_slot(); -ETIME: too late for it. A message for rnti moves the time. */
 int nr_air_slot(struct nr_air *l, int n, uint16_t rnti, enum nr_kind kind, int8_t *soft, struct nr_answer *ack, struct nr_run *r, uint8_t *out);
-/* SIB1 within `looks` looks (2 a 20 ms), into camp.sib. out: 160 bytes. Its bytes, 0: not read, or -errno (-ENOTSUP: read, but not a
+/* SIB1 within `looks` looks (2 a 20 ms), into camp.sib. out: NR_BLOCK bytes. Its bytes, 0: not read, or -errno (-ENOTSUP: read, but not a
  * cell for this phone). */
 int nr_air_sib1(struct nr_air *l, int looks, uint8_t *out);
 #endif

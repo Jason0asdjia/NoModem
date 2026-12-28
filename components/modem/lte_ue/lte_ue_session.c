@@ -6,7 +6,7 @@
 #include "lte_ue_priv.h"
 
 /* SRB1's RLC resend record (DRAM: RTC slow memory is full); keeps one reply back in the unused store slot. */
-static uint8_t srb1_prev[40];
+static uint8_t srb1_prev[S3_LTE_SRB_PDU_BYTES];
 
 struct rach_session session;
 /* Hold mode: packet 0 is polled every dl_hold_poll_ms. */
@@ -24,10 +24,10 @@ bool rach_session_on(struct lte_ue *ue)
 	return session.s.started;
 }
 
-/* The listen end, ms after Msg4: the session's once it runs, else the caller's. */
+/* The listen end, ms after Msg4: the session's once it runs (with texts from the bearer on), else the caller's. */
 static unsigned rach_session_end(struct lte_ue *ue, unsigned end)
 {
-	return rach_session_on(ue) ? S3_LTE_HOLD_END_MS : end;
+	return rach_session_on(ue) || s3_softsim_texts_on() ? S3_LTE_HOLD_END_MS : end;
 }
 
 /* When the session's next query starts, 0 none: an SRB1 reply owed then goes before it. */
@@ -435,18 +435,18 @@ static unsigned rach_status_slots(void)
 	return s3_softsim_udp()->watch ? dl_status_events : dl_status_events_before_query;
 }
 
-/* A session's DRB STATUS sends from query 1 on take no slot. */
+/* A session's DRB STATUS sends from query 1 on take no slot, nor does an SRB's on a link with texts. */
 static bool rach_status_spare(bool drb)
 {
-	return drb && s3_softsim_udp()->query > 0;
+	return drb ? s3_softsim_udp()->query > 0 : s3_softsim_texts_on();
 }
 
 static bool rach_dl_status_due(struct lte_ue *ue, const struct rach_dl_state *dl, unsigned delta, bool drb)
 {
 	if (dl->status_count >= rach_status_slots() && !rach_status_spare(drb)) return false;
 	const bool drb_due = s3_lte_up_status_due(s3_softsim_udp(), delta);
-	if (drb ? !drb_due : !dl->rx.rlc.status_needed && !dl->rx.rlc.held) return false;
-	if (!drb && dl->rx.rlc.held &&
+	if (drb ? !drb_due : !dl->rx.rlc.status_needed && !dl->rx.rlc.held && !dl->rx.rlc2.status_needed) return false;
+	if (!drb && dl->rx.rlc.held && !dl->rx.rlc2.status_needed &&
 	    delta < dl->gap_since + (unsigned)dl_t_reordering_ms) {
 		return false;
 	}
@@ -674,7 +674,7 @@ static SDR_NOINLINE bool rach_dl_listen(struct lte_ue *ue, struct rach_setup_upl
 		const bool hole = s3_lte_up_hole_hold(up, delta, ue->g1.hole_at);
 		/* SRB1 PDUs wait while the DNS answer is pending (S3_LTE_UP_HOLD_MS, at most S3_LTE_UP_HOLD_MAX_MS). */
 		const bool hold = s3_lte_up_hold(up, delta, rach_next_query(ue));
-		if (stop_on_nas && dl->rx.pdus && !hold) return true;
+		if (stop_on_nas && !hold && (dl->rx.pdus || (!hole && !pinned && s3_softsim_text_due()))) return true;
 		/* A failed block repeats 8 subframes later; in a session use a 5 ms grid (8 captures meet every phase of a
 		 * 5-copy train). */
 		const bool on = rach_session_on(ue);
@@ -694,7 +694,7 @@ static SDR_NOINLINE bool rach_dl_listen(struct lte_ue *ue, struct rach_setup_upl
 		retry = 0;
 		const unsigned stop = rach_session_end(ue, end);
 		if (delta > stop) break;
-		if (rach_session_on(ue) && !s3_softsim_hold_keep()) break;	/* hold mode: the app is done (lte_ue_hold keep) */
+		if ((rach_session_on(ue) || s3_softsim_texts_on()) && !s3_softsim_hold_keep()) break;	/* hold mode: the app is done (lte_ue_hold keep) */
 		const struct s3_lte_srb1_tx *srb1 = &setup->tx;
 		/* enum ac_gate: no first packet before the Attach Complete is acknowledged (or a cap). */
 		if (dl->udp_at && ue->attach_gate.state == ac_wait) {
@@ -706,7 +706,7 @@ static SDR_NOINLINE bool rach_dl_listen(struct lte_ue *ue, struct rach_setup_upl
 		    (delta >= dl->udp_at || (!hold_poll && srb1->submitted == srb1->length &&
 					     srb1->acknowledged + s3_lte_srb1_owed_bytes(srb1) >= srb1->length))) {
 			dl->udp_at = 0;
-			if (ue->attach_gate.state != ac_acked) rach_repair(ue, setup, dl);
+			if (ue->attach_gate.state != ac_acked && !hold_poll) rach_repair(ue, setup, dl);	/* once: while no packet comes it would leave no time to listen */
 			rach_dl_udp(ue, setup, dl);
 			rach_catch_open(setup, false);
 			continue;
@@ -869,11 +869,13 @@ static SDR_NOINLINE void rach_dl_status(struct lte_ue *ue, struct rach_setup_upl
 	uint8_t bsr;
 	const unsigned owed = s3_lte_srb1_pending(tx, &bsr) - (tx->control_pending ? tx->control_size : 0U);
 	const size_t cap = owed ? dl_drb_status_bsr_bytes : dl_drb_status_bytes;
-	int n = drb ? s3_lte_up_status(s3_softsim_udp(), pdu, cap, dl->last_delta) : s3_lte_rlc_am_status(&dl->rx.rlc, pdu, sizeof(pdu));
+	struct s3_lte_rlc_am_rx *srb = s3_lte_srb_polled(&dl->rx);
+	int n = drb ? s3_lte_up_status(s3_softsim_udp(), pdu, cap, dl->last_delta) : s3_lte_rlc_am_status(srb, pdu, sizeof(pdu));
 	if (n <= 0 || s3_lte_rlc_status_parse(pdu, (size_t)n, &status) != 0 ||
 	    s3_lte_srb1_control(tx, pdu, (size_t)n) != 0) {
 		return;
 	}
+	if (!drb && srb == &dl->rx.rlc2) tx->control_lcid = 2;
 	/* An ACKed block is done: a new grant whose NDI matches it carries the STATUS (the eNodeB toggles NDI). */
 	s3_lte_srb1_drop_acked(tx);
 	for (unsigned attempt = 0; attempt < 2U; attempt++) {
@@ -899,7 +901,7 @@ static SDR_NOINLINE void rach_dl_status(struct lte_ue *ue, struct rach_setup_upl
 	if (drb) rach_query_done(setup, dl, tx);	/* as rach_dl_resend */
 	if (!tx->control_pending && sent >= 0) {
 		if (drb) s3_lte_up_status_sent(s3_softsim_udp(), pdu, (size_t)n, (unsigned)sent);
-		else dl->rx.rlc.status_needed = false;
+		else srb->status_needed = false;
 		if (drb) rach_dl_aim(dl, sent, dl_aim_status);
 		if (drb && status.nacks) rach_pin(setup);
 	}
@@ -972,7 +974,11 @@ static SDR_NOINLINE void rach_dl_reply(struct lte_ue *ue, struct rach_setup_upli
 				     struct rach_dl_state *dl,
 				     const uint8_t *pdu, int reply_size, uint8_t auth, bool follow)
 {
-	if (dl->tx_count >= dl_replies) return;
+	if (dl->tx_count >= dl_replies) {
+		if (!s3_softsim_texts_on()) return;
+		memmove(dl->tx, dl->tx + 1, (dl_replies - 1U) * sizeof(dl->tx[0]));	/* a long link's texts: the oldest goes */
+		dl->tx_count--;
+	}
 	struct dl_tx_event *ev = &dl->tx[dl->tx_count++];
 	*ev = (struct dl_tx_event){.auth = auth, .seed = -1};
 	/* The request answers SetupComplete, so it arrived; a follow-up gets no credit. */
@@ -984,17 +990,25 @@ static SDR_NOINLINE void rach_dl_reply(struct lte_ue *ue, struct rach_setup_upli
 		/* The second try forces (never drop the reply). */
 		ev->queued = (int16_t)rach_dl_queue(ue, setup, dl, pdu, reply_size, auth, true);
 	}
-	if (ev->queued == 0 && dl->rx.rlc.status_needed && auth != S3_LTE_REPLY_UDP_DNS) {
+	struct s3_lte_rlc_am_rx *srb = s3_lte_srb_polled(&dl->rx);
+	if (ev->queued == 0 && srb->status_needed && auth != S3_LTE_REPLY_UDP_DNS) {
 		uint8_t status[S3_LTE_SRB1_CONTROL_BYTES];
-		int n = s3_lte_rlc_am_status(&dl->rx.rlc, status, sizeof(status));
+		int n = s3_lte_rlc_am_status(srb, status, sizeof(status));
 		if (n > 0 && s3_lte_srb1_control(&setup->tx, status, (size_t)n) == 0) ev->status = (uint8_t)n;
+		if (ev->status && srb == &dl->rx.rlc2) setup->tx.control_lcid = 2;
 	}
 	if (ev->queued == 0) {
 		rach_dl_send(ue, setup, dl, ev);
+		/* A long text: until all of it went, or nothing more goes. */
+		for (unsigned idle = 0; auth == S3_LTE_REPLY_TEXT && ev->sent < ev->total && idle < dl_reply_srs;) {
+			const unsigned was = ev->sent;
+			rach_dl_send(ue, setup, dl, ev);
+			idle = ev->sent > was ? 0 : idle + 1U;
+		}
 	} else {
 		ev->total = (uint16_t)reply_size; /* This reply's size, not the one still queued. */
 	}
-	if (ev->status && !setup->tx.control_pending) dl->rx.rlc.status_needed = false;
+	if (ev->status && !setup->tx.control_pending) srb->status_needed = false;
 }
 
 /* A query's send loop ended: a part-sent loop asks once more; a fully sent one starts the reply watch. */
@@ -1101,6 +1115,7 @@ static SDR_NOINLINE void rach_session_query(struct lte_ue *ue, struct rach_setup
 SDR_NOINLINE void rach_dl_session(struct lte_ue *ue, struct rach_setup_uplink *setup)
 {
 	struct rach_dl_state *dl = ue->dl_state;
+	dl->rx.srb2 = s3_lte_texts != NULL;
 	memset(&session, 0, sizeof(session));
 	memset(&ue->g1, 0, sizeof(ue->g1));
 	memset(&ue->attach_gate, 0, sizeof(ue->attach_gate));
@@ -1119,26 +1134,35 @@ SDR_NOINLINE void rach_dl_session(struct lte_ue *ue, struct rach_setup_uplink *s
 					     LTE_DL_CYCLES_PER_SAMPLE);
 	ue->ul_grant_cp_drift = 0;
 	unsigned end = S3_LTE_WINDOW_MAX, replies = 0;
-	while (rach_dl_listen(ue, setup, dl, end, replies < dl_replies)) {
+	while (rach_dl_listen(ue, setup, dl, end, replies < dl_replies || s3_softsim_texts_on())) {
 		struct s3_lte_nas_dl msg = {0};
 		uint8_t auth = 0xff;
 		size_t size = 0;
 		uint8_t *pdu = s3_lte_srb1_rx_peek(&dl->rx, &size);
-		if (!pdu) continue;
+		if (!pdu) {	/* a text of ours */
+			const int n = s3_softsim_text(dl->reply, sizeof(dl->reply));
+			if (n > 0) rach_dl_reply(ue, setup, dl, dl->reply, n, S3_LTE_REPLY_TEXT, true);
+			continue;
+		}
 		struct s3_lte_srb1_event ev;
 		int n = s3_softsim_answer_srb1(pdu, size, &ev, &msg, &auth, dl->reply, sizeof(dl->reply));
 		s3_lte_srb1_rx_pop(&dl->rx);
 		ue->facts.rrc_release |= ev.rrc == S3_LTE_RRC_DL_CONNECTION_RELEASE;
 		if (ue->facts.rrc_release) break;	/* the keys are gone: nothing more on this link */
 		if (ev.nas) rach_nas_facts(&ue->facts, &msg, auth, n);
-		if (n <= 0) continue;
+		if (n <= 0) {
+			if (dl->rx.rlc2.status_needed) rach_status_send(ue, setup, dl, false);	/* no reply carries it */
+			continue;
+		}
 		rach_dl_reply(ue, setup, dl, dl->reply, n, ev.reply, false);
 		memset(dl->reply, 0, sizeof(dl->reply)); /* RES */
 		replies++;
 		struct s3_lte_srb1_event follow;
-		bool udp = false;
 		int f = s3_softsim_srb1_followup(&follow, dl->reply, sizeof(dl->reply));
-		if (f > 0 && replies < dl_replies) {
+		/* After a Service Request the bearer comes without an Attach Accept, so no Attach Complete goes. */
+		const bool back = f <= 0 && ev.reply == S3_LTE_REPLY_RECONFIG_COMPLETE && s3_softsim_bearer();
+		bool udp = back;
+		if (f > 0 && (replies < dl_replies || s3_softsim_texts_on())) {
 			unsigned at = dl->tx_count;
 			rach_dl_reply(ue, setup, dl, dl->reply, f, follow.reply, true);
 			memset(dl->reply, 0, sizeof(dl->reply));
@@ -1156,7 +1180,7 @@ SDR_NOINLINE void rach_dl_session(struct lte_ue *ue, struct rach_setup_uplink *s
 		/* Once per attach: a second Attach Complete must not restart the user plane. */
 		if (udp && !s3_softsim_udp()->tried) {
 			dl->udp_at = (uint16_t)MAX(now + dl_udp_wait_ms, 1);
-			rach_ac_start(ue, setup, dl);
+			if (!back) rach_ac_start(ue, setup, dl);
 		}
 		unsigned more = ev.reply == S3_LTE_REPLY_AUTH_FAILURE ? dl_retry_listen : dl_reply_listen;
 		end = MAX(end, (unsigned)MAX(now, 0) + more);

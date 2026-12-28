@@ -75,6 +75,10 @@ static void setup_nar_commit(struct s3_lte_srb1_tx *tx, unsigned process,
 	tx->harq[process].transmissions = (uint8_t)(base + 1U + missed);
 }
 
+/* A part of a long SRB1 message is out and more follows: its new data goes before a guess about that part, which the
+ * network's STATUS names if it is lost (without a record, as the first message, nothing repairs it). */
+static bool setup_part(const struct s3_lte_srb1_tx *tx) { return tx->lcid <= 2 && tx->retx && tx->submitted < tx->length; }
+
 /* PHICH of a NAR-fired send: on the DRB a guessed copy at maxHARQ-Tx gets no credit and stays owed
  * (re-offered under its SN). Returns true when the block is owed. */
 enum { setup_nar_dci, setup_nar_guessed, setup_nar_guessed_bearer };
@@ -83,7 +87,7 @@ static bool setup_nar_feedback(struct s3_lte_srb1_tx *tx, unsigned process, int 
 {
 	struct s3_lte_srb1_tb *block = &tx->harq[process];
 	/* On SRB1 after the bearer, a guessed copy with base 0 is owed too (NAR-only SRB1 PDUs are often NACKed). */
-	if (ack == 1 && guess && !block->control && !block->acknowledged && block->bytes &&
+	if (ack == 1 && guess && !block->control && !block->acknowledged && block->bytes && !setup_part(tx) &&
 	    (tx->lcid > 2 ? block->transmissions >= S3_LTE_SRB1_MAX_HARQ_TX : guess == setup_nar_guessed_bearer)) {
 		/* Below maxHARQ-Tx the NDI stays, so a same-NDI DCI retransmits the stored block. */
 		block->owed = true;
@@ -280,11 +284,11 @@ static SDR_NOINLINE bool rach_scan_setup_seed(struct lte_ue *ue, struct rach_set
 		if (ahead >= 0) delta = MAX(delta, (unsigned)(ahead / cycles_per_subframe) + 1U);
 		if (last != 0) {
 			unsigned a = last + 3U;
-			while (a < delta) a += 2U;
+			while (a < delta) a += rach_late(ue) ? 1U : 2U;	/* its grants: not a stride of 5 against 10 */
 			unsigned b = a + 2U;
 			delta = !rach_late(ue) && checked[b % processes] < checked[a % processes] && b <= end ? b : a;
 		}
-		else if (rach_late(ue)) delta += sdr_cycles32() % 5U;	/* one grant per SR: not the same subframes each time */
+		else if (rach_late(ue)) delta += ue->raster.turn++ % raster_ms;	/* one grant per SR: not the same subframes each time */
 		if (delta > end) break;
 		struct ul_grant_capture capture;
 		if (!rach_capture_ul_at(setup->msg4_cycle, delta, false, &capture)) {
@@ -292,7 +296,7 @@ static SDR_NOINLINE bool rach_scan_setup_seed(struct lte_ue *ue, struct rach_set
 			continue;
 		}
 		struct ul_grant_decode result;
-		bool decoded = rach_read_ul_grant_until(ue, setup->rar, setup->msg4_subframe, &capture, &result, true);
+		bool decoded = rach_read_ul_grant_until(ue, setup->rar, setup->msg4_subframe, &capture, &result, !rach_late(ue));
 		checked[delta % processes] = (uint16_t)delta;
 		if (decoded && setup_scan_grant(setup, delta, &result.grant, grant, seed)) return true;
 		last = delta;
@@ -498,7 +502,7 @@ void rach_send_staged_setup(struct lte_ue *ue, struct rach_setup_uplink *setup,
 	unsigned prepare_us = 8000;
 	unsigned missed = 0, unsent = 0;
 	bool fired = false;	/* a PUSCH of this loop went out (setup_stay) */
-	unsigned silent = 0;	/* rows in a row with neither DCI nor PHICH */
+	unsigned silent = 0;	/* rows in a row with neither DCI nor PHICH; an ACK for what we did not send counts as two */
 	const bool raster = setup->step == raster_ms;
 	ue->ul_grant_cp_drift = 0;
 	/* Follow the seed's FDD HARQ process; the scan picks up a new one when grants move. */
@@ -711,7 +715,7 @@ void rach_send_staged_setup(struct lte_ue *ue, struct rach_setup_uplink *setup,
 			if (raster && feedback != 1) {
 				/* No PHICH, and all grants have one NDI, each on a process long flushed: the next one there is new. A
 				 * STATUS or a bearer's block counts as heard (RLC repairs), SRB1's data is owed until the answer. */
-				if (setup->tx.lcid > 2 || block.control) s3_lte_srb1_feedback(&setup->tx, process, 1);
+				if (setup->tx.lcid > 2 || block.control || setup_part(&setup->tx)) s3_lte_srb1_feedback(&setup->tx, process, 1);
 				else setup->tx.harq[process].ndi = S3_LTE_SRB1_NDI_FLUSHED;
 			}
 		}
@@ -731,7 +735,7 @@ void rach_send_staged_setup(struct lte_ue *ue, struct rach_setup_uplink *setup,
 		unsent = usable && tx != 0 ? delta : 0;
 		missed = usable || nar_sent ? 0 : missed + 1;
 		if (found) setup->last_grant = (uint16_t)delta;
-		silent = !found && nar_phich == setup_nar_phich_unread ? silent + 1U : 0U;
+		silent = found ? 0U : nar_phich == setup_nar_phich_ack ? 2U : nar_phich == setup_nar_phich_unread ? silent + 1U : 0U;
 		/* The scheduler often moves the C-RNTI to another process: rescan after the first unexplained miss (covers
 		 * every residue in ~24 subframes), else fall back; before the first send stay on the process. */
 		if (tx == 0) fired = true;
@@ -742,8 +746,9 @@ void rach_send_staged_setup(struct lte_ue *ue, struct rach_setup_uplink *setup,
 					  !(sent->retx && sent->retx->armed && sent->retx->queued) &&
 					  (setup->status_only || sent->submitted >= sent->length);
 			if (done) setup->stop_dry = false;
-			/* One grant per SR, the next ones for what our BSR reports. */
-			if (done || (found && tx != 0) || missed >= raster_rows) break;
+			/* One grant per SR, the next ones for what our BSR reports. Before our first PUSCH the S3 tower hears SRs
+			 * for three frames only: the next one soon. */
+			if (done || (found && tx != 0) || missed >= (setup->last_tx ? raster_rows : 1U)) break;
 			continue;
 		}
 		if (rach_late(ue) && !fired && silent >= 2U) {	/* not a word about our missing PUSCH: a raster */

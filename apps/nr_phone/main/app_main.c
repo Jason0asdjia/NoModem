@@ -75,7 +75,7 @@ static int cmd_sib1(int32_t khz, int pci, int times)
 	g_link = (struct nr_air){.camp = {.ssb_khz = f->khz, .pci = f->c.pci, .ssb = f->c.ssb, .kssb = f->c.kssb, .coreset0 = f->c.coreset0, .ss0 = f->c.ss0, .first_pilot = f->c.dmrs}};
 	int rc = nr_air_start(&g_link, f->t_pss, f->c.sfn, f->c.half, f->hz, esp_sdr_get_freq_corr_ppb());
 	for (int i = 0; i < times && rc >= 0; i++) {
-		uint8_t out[160];
+		uint8_t out[NR_BLOCK];
 		rc = nr_air_sib1(&g_link, 200, out);
 		const struct nr_sib1 *s = &g_link.camp.sib;
 		if (rc > 0) good++;

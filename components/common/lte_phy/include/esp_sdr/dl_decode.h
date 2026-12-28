@@ -35,6 +35,9 @@ struct lte_regs {
 };
 /* MIB's PHICH resource (0..3: Ng 1/6, 1/2, 1, 2) and duration. 0 or -1. */
 int lte_regs_make(int pci, int nprb, int phich_res, bool phich_ext, struct lte_regs *out);
+/* The same for a subframe with phich_m x N_group PHICH groups (36.211 table 6.9-1's m_i: TDD 0, 1 or 2; FDD 1). The
+ * phich table needs room for phich_m x N_group groups. 0 or -1. */
+int lte_regs_make_m(int pci, int nprb, int phich_res, bool phich_ext, int phich_m, struct lte_regs *out);
 
 /* The REG tables of a 50 PRB cell (normal CP, esp_sdr_dl_set_ports()), needed by every control channel decoder: MIB's PHICH
  * resource (0..3: Ng 1/6, 1/2, 1, 2) and duration. 0 or -1. */
@@ -99,7 +102,9 @@ struct esp_sdr_rrc_setup_sr {
 	uint8_t cqi_aperiodic;       /* cqi-ReportModeAperiodic + 1 (5: mode 3-1), 0 none */
 	uint16_t beta;               /* betaOffset-ACK, -RI, -CQI-Index, 4 bits each */
 	uint16_t t_poll_ms;          /* SRB1 t-PollRetransmit */
+	uint8_t wait_s;              /* waitTime of an RRCConnectionReject */
 };
+/* 1: *sr is the RRCConnectionSetup for the request; 0: another phone's; -ECONNREFUSED: an RRCConnectionReject; else -errno. */
 int esp_sdr_msg4_setup_request(const uint8_t *pdu, size_t size, const uint8_t *ccch,
 			      struct esp_sdr_rrc_setup_sr *sr);
 

@@ -227,9 +227,7 @@ lte_ue_err_t lte_ue_connect(lte_ue_t *ue, const struct lte_ue_tower *tower)
 	for (;;) {
 		ue->abort_run.dead = false;
 		memset(&ue->facts, 0, sizeof(ue->facts));
-		uint8_t random_id[5];
-		sdr_random_fill(random_id, sizeof(random_id));
-		esp_sdr_msg3_request(options.ccch, random_id);
+		s3_softsim_msg3(options.ccch);
 		memset(&ue->knock, 0, sizeof(ue->knock));
 		ue->knock.options = &options;
 		ret = rach_run(ue, &options);
@@ -259,18 +257,28 @@ static void hold_sink(void *arg, const uint8_t *ip, size_t size)
 
 lte_ue_err_t lte_ue_hold(lte_ue_t *ue, const struct lte_ue_tower *tower, const struct lte_ue_hold *hold)
 {
-	if (!hold || !hold->next_ul || !hold->dl || !hold->up) return LTE_UE_ERR_INVALID_ARGUMENT;
+	if (!hold || !hold->next_ul || !hold->dl || !hold->up || (hold->text_in && !hold->text_done)) return LTE_UE_ERR_INVALID_ARGUMENT;
 	if (!ue || ue->busy) return ue ? LTE_UE_ERR_RADIO_BUSY : LTE_UE_ERR_INVALID_ARGUMENT;
 	s3_softsim_hold_set(hold);
+	s3_softsim_texts(hold->text_in, hold->text_done, hold->arg);
 	s3_lte_up_set_sink(hold_sink, (void *)hold);
 	/* Zero the gate so a sign-in that fails early does not show the last link's. */
 	memset(&ue->attach_gate, 0, sizeof(ue->attach_gate));
-	lte_ue_err_t err = lte_ue_connect(ue, tower);
+	/* The network lets a quiet phone go (after 10 s, or 30) and a link can break; the phone stays attached and comes back with its
+	 * next packet (TS 24.301 5.6.1): the hold sees nothing of it. */
+	lte_ue_err_t err;
+	while (err = lte_ue_connect(ue, tower), s3_softsim_hold_on()) lte_print(ue, "lte: still attached: back by a Service Request");
 	/* The eNodeB never acknowledged the Attach Complete: the link was not started. */
 	if (ue->attach_gate.state == ac_dead) err = ue->status.last_error = LTE_UE_ERR_NOT_CONFIRMED;
 	s3_lte_up_set_sink(NULL, NULL);
 	s3_softsim_hold_set(NULL);
 	return err;
+}
+
+lte_ue_err_t lte_ue_send_text(const char *number, const char *text)
+{
+	const int ret = number && text ? s3_softsim_text_put(number, text) : -EINVAL;
+	return ret == 0 ? LTE_UE_OK : ret == -EBUSY ? LTE_UE_ERR_RADIO_BUSY : LTE_UE_ERR_INVALID_ARGUMENT;
 }
 
 _Static_assert((int)LTE_UE_HOLD_MTU + (int)S3_LTE_PDCP_DRB_HEADER <= UINT8_MAX, "the resend record's 8-bit offsets");

@@ -14,8 +14,8 @@ out=${OUT:-$here/build}
 mkdir -p "$out"
 
 flags="-O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-pointer-sign -fno-strict-aliasing \
- -DCONFIG_USE_SYSTEM_HEAP -I$tower -I$ue -I$sec/include -I$uicc/include -I$ss"
-srcs="$here/srb1_loss_test.c $tower/tower_core.c $tower/tower_dl.c $sec/s3_lte_sec.c $ue/s3_lte_attach.c \
+ -DCONFIG_USE_SYSTEM_HEAP -I$tower -I$ue -I$sec/include -I$repo/components/common/sms/include -I$uicc/include -I$ss"
+srcs="$here/srb1_loss_test.c $tower/tower_core.c $tower/tower_dl.c $repo/components/common/sms/sms.c $sec/s3_lte_sec.c $ue/s3_lte_attach.c \
  $ue/s3_lte_dl.c $ue/s3_lte_nas.c $ue/s3_lte_up.c $ue/s3_softsim.c $uicc/utils/ss_profile.c \
  $ss/milenage/milenage.c $ss/milenage/milenage_usim.c $ss/crypto/aes-internal.c $ss/crypto/aes-internal-enc.c"
 # shellcheck disable=SC2086

@@ -55,5 +55,26 @@ int sib1_cell(const uint8_t *b, int size, struct sib1_info *out)
 	if (optional & 4) (void)bits(b, size, &pos, 6, &bad); /* p-Max */
 	out->band = (int)bits(b, size, &pos, 6, &bad) + 1; /* 64: a band above 64, in an extension (not read) */
 	out->tdd = (optional & 2) != 0;
-	return bad ? -1 : 0;
+	out->tdd_config = out->tdd_ssp = -1;
+	if (bad) return -1;
+	/* schedulingInfoList (1..32) of si-Periodicity (7 values), sib-MappingInfo (0..31) of SIB-Type (16 values and an
+	 * extension marker), then tdd-Config: subframeAssignment (7 values), specialSubframePatterns (9). */
+	const int nsi = (int)bits(b, size, &pos, 5, &bad) + 1;
+	for (int i = 0; i < nsi && !bad; i++) {
+		(void)bits(b, size, &pos, 3, &bad);
+		const int nmap = (int)bits(b, size, &pos, 5, &bad);
+		for (int j = 0; j < nmap && !bad; j++) {
+			if (bits(b, size, &pos, 1, &bad)) { /* an extension value: a normally small number */
+				if (bits(b, size, &pos, 1, &bad)) bad = true;
+				else (void)bits(b, size, &pos, 6, &bad);
+			} else {
+				(void)bits(b, size, &pos, 4, &bad);
+			}
+		}
+	}
+	if (out->tdd && !bad) {
+		const int sa = (int)bits(b, size, &pos, 3, &bad), ssp = (int)bits(b, size, &pos, 4, &bad);
+		if (!bad && sa <= 6 && ssp <= 8) out->tdd_config = sa, out->tdd_ssp = ssp;
+	}
+	return 0; /* the cell fields above are good even when the rest could not be read */
 }

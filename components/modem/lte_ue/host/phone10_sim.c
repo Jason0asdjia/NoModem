@@ -4,9 +4,10 @@
  * counter, whose crystal is off; a decode costs CPU time and works only when the capture holds the subframe and the
  * FFT start is right. Two cells, both with the tower's core (tower_conn.c) behind them:
  *   tower   the project's S3 tower (enb_m4.c): RAR at +9, Msg4 in subframe 5 of four frames from Msg3 + 33, one uplink
- *           grant per SR (or polled downlink block) in subframe 2, two or three frames later, no PHICH, downlink blocks
- *           in subframe 5, pilots in symbols 0 and 4 of subframe 9; of a quiet connection's subframes 1 two in five
- *           listen for preambles
+ *           grant per SR (or polled downlink block) in subframe 2, one to three frames later, and a PHICH ACK for its
+ *           block in every frame, block or not; before the first block an SR is heard for three frames after the Msg4
+ *           only; downlink blocks in subframe 5, pilots in symbols 0 and 4 of subframe 9; of a quiet connection's
+ *           subframes 1 two in five listen for preambles
  *   normal  RAR at +4 or +5, Msg4 four subframes after Msg3, grants unasked and 3 to 8 ms after an SR, 8 ms HARQ
  *           with PHICH; its runs end when the core has the Attach Complete (they compare two versions of the phone)
  * Usage: phone10_sim [-v] [g<bytes of the tower's grant: 173, 69 or 41>] [p<pings a link must answer: 1>] [z<their bytes: 36>] [runs]. Each run is a cold start in a process of its own. Exit nonzero on failure. */
@@ -60,7 +61,7 @@ static void tower_ul(long n, int got)
 	}
 	if (c.want && c.grant == NO) {
 		c.want = false;
-		c.grant = tower_conn_grant_frame((uint32_t)MAX(f + 2, c.msg4_until), (uint32_t)c.last_grant);
+		c.grant = tower_conn_grant_frame((uint32_t)MAX(f + (c.wake ? 2 : 1), c.msg4_until), (uint32_t)c.last_grant);
 	}
 	if (c.wake && c.grant == NO && c.msg3 < f && tower_conn_live(&conn) && f >= MAX(c.dl_until, c.msg4_until) &&
 	    (c.dl_size = tower_conn_dl(&conn, (uint32_t)f, block)) > 0) {
@@ -78,6 +79,7 @@ static void tower_dl(long n, struct air *a)
 	const long f = n / 10;
 	const int sf = (int)(n % 10);
 	a->rar = c.rar == n;
+	if (sf == 0) a->phich = 1, a->phich_rb = 20;
 	if (sf == 2 && c.grant == f) {
 		a->dci0 = true;
 		a->grant = (struct esp_sdr_ul_grant){.riv = 50 * 7 + 20, .cce = 8, .aggregation = 8,
@@ -209,7 +211,8 @@ int esp_sdr_ul_grant_from_capture_until(const uint32_t *w, int n, int start, int
 					struct esp_sdr_ul_grant *g, uint32_t deadline)
 {
 	const struct air *a = see(w, n, start, subframe, false);
-	if (a && a->dci0 && rnti == RNTI && !lost()) { cpu(1100); *g = a->grant; return 1; }
+	/* With a deadline the exact words only: 62 % of the tower's grants on the board, all with the soft search. */
+	if (a && a->dci0 && rnti == RNTI && !lost() && !(cfg.tower && deadline && lrand48() % 100 >= 62)) { cpu(1100); *g = a->grant; return 1; }
 	const bool pcfich = a && (!cfg.tower || lively(sf_at(caps[w[0] & 255U].t0 + LAT + start * 15.625)));
 	cpu(!pcfich ? 700 : deadline ? 1300 : 2200);
 	return !pcfich ? -ENOMSG : deadline ? -ESTALE : 0;
@@ -241,7 +244,7 @@ static double ping_at, up_at;
 static unsigned ups;	/* links with an address */
 static bool let_go;	/* the cell has released the first one */
 static uint8_t ping_size = 36;
-static unsigned after_answers;	/* attack probe: answers on a link that began after the release */
+static unsigned after_answers;	/* answers on a connection that began after the release */
 
 /* d<n>: instead of pings, n UDP datagrams of 30 bytes to a server behind the core, four at a time; each comes back as a packet
  * of data_size bytes (the 10 MHz phone's RLC holds 512). The link's time from its address to the last one is its rate. */
@@ -268,7 +271,7 @@ static size_t hold_ul(void *arg, uint8_t *b, size_t cap)
 	static const uint8_t ping[] = {0x45, 0, 0, 36, 0, 1, 0x40, 0, 64, 1, 0, 0, 10, 45, 0, 2, 10, 45, 0, 1,
 				       8, 0, 0, 0, 0, 7, 0, 1, 'n', 'o', 'm', 'o', 'd', 'e', 'm', '!'};
 	(void)arg;
-	res->reused += lte_ue_get()->facts.rrc_release;	/* the phone has read the release: no packet may leave any more */
+	res->reused += lte_ue_get()->busy && lte_ue_get()->facts.rrc_release;	/* the phone has read the release: no packet may leave any more */
 	if (data) {
 		if (sent > answers && now - ping_at > data_again * MS) sent = answers;	/* asked again */
 		if (sent == pings || sent - answers >= data_window || cap < 58) return 0;
@@ -277,7 +280,9 @@ static size_t hold_ul(void *arg, uint8_t *b, size_t cap)
 		memset(b + 28, (int)sent, 30);
 		return udp_build(b, net.ue_ip, server, 50000, 7, sent + 256 * ups, 30);
 	}
-	if (sent > answers ? now - ping_at < 2e3 * MS : sent == pings && !cfg.release && rel_state < 0) return 0;	/* one at a time, 2 s for the answer */
+	if (cfg.texts && answers >= (cfg.release ? 3 : 1)) {	/* a phone at rest gets the cell's texts with its next packet only */
+		if (now - ping_at < 20e3 * MS) return 0;
+	} else if (sent > answers ? now - ping_at < 2e3 * MS : sent == pings && !cfg.release && rel_state < 0) return 0;	/* one at a time, 2 s for the answer */
 	if (long_s && sent && now - ping_at < 500.0 * MS) return 0;
 	if (cap < ping_size) return 0;
 	sent++;
@@ -296,17 +301,19 @@ static void hold_dl(void *arg, const uint8_t *ip, size_t size)
 	(void)arg;
 	const bool one = data ? size == data_size && ip[9] == 17 : size == ping_size && ip[9] == 1 && ip[20] == 0;
 	answers += one;
-	after_answers += one && rel_done && up_at > rel_at;
+	after_answers += one && (rel_done || let_go) && link_.state == TOWER_ATTACH_ACTIVE;
 	if (data && sent < answers) sent = answers;	/* a late answer to one asked again */
 	if (data && answers >= pings && !res->answered) res->link_ms = (unsigned)((now - up_at) / MS);
-	res->answered |= rel_state >= 0 ? after_answers >= 3 : cfg.release ? ups > 1 && answers >= 3 : answers >= pings;
+	res->answered |= cfg.texts ? false : rel_state >= 0 || cfg.release ? after_answers >= 3 : answers >= pings;
+	res->links = ups;
 	if (answers > res->packets) res->packets = answers, res->link_s = (unsigned)((now - up_at) / MS / 1000);	/* the longest link */
 }
-static bool over(void) { return long_s ? up_at && now - up_at > long_s * 1e3 * MS : rel_state >= 0 && !rel_done && now - t_start > 60e3 * MS ? true : cfg.tower || cfg.release || data || rel_state >= 0 ? res->answered : res->attached; }
+static bool over(void) { return long_s ? up_at && now - up_at > long_s * 1e3 * MS : rel_state >= 0 && !rel_done && now - t_start > 60e3 * MS ? true : cfg.tower || cfg.release || data || cfg.texts || rel_state >= 0 ? res->answered : res->attached; }
 static bool hold_keep(void *arg)
 {
 	(void)arg;
-	if (cfg.release && ups == 1 && answers >= 3 && !let_go) let_go = true, tower_attach_release(&link_);
+	if (cfg.release && answers >= 3 && !let_go && (!cfg.texts || now - ping_at > 6e3 * MS)) let_go = true, tower_attach_release(&link_);
+	if (cfg.texts) res->answered = answers && texts_go();
 	return !over();
 }
 static void trace(void *arg, int level, const char *fmt, ...)
@@ -336,7 +343,8 @@ static void child(unsigned seed)
 	memcpy(sim.k, sub.key, 16);
 	memcpy(sim.opc, sub.opc, 16);
 	const struct lte_ue_tower tower = {cell_dl_mhz * 1000U, UINT16_MAX, 10};
-	const struct lte_ue_hold hold = {hold_up, hold_ul, hold_dl, hold_keep, NULL};
+	struct lte_ue_hold hold = {hold_up, hold_ul, hold_dl, hold_keep, NULL};
+	texts_set(&hold);
 	if (lte_ue_start(&config, &ue) != 0 || lte_ue_load_sim(ue, &sim) != 0) _exit(2);
 	while (!over() && res->tries < max_tries) {
 		res->tries++;
@@ -357,19 +365,25 @@ int main(int argc, char **argv)
 {
 	static const struct config all[] = {
 		/* name, tower, crystal, stored, SI window, SR hold, decode time, loss %, least % answered (normal: attached) */
-		{"tower, crystal -20 ppm", true, -20000, -20000, 10, 10, 1.0, 0, 95},
-		{"tower, stored value 3.2 ppm off", true, -20000, -23200, 10, 10, 1.0, 0, 95},
-		{"tower, SI window 2 ms", true, -20000, -20000, 2, 10, 1.0, 0, 95},
-		{"tower, 25 % of the blocks lost", true, -20000, -20000, 10, 10, 1.0, 25, 80},
-		{"tower, decodes 1.4 x slower", true, -20000, -20000, 10, 10, 1.4, 10, 80},
-		{"tower, decodes 0.6 x", true, -20000, -20000, 10, 10, 0.6, 10, 80},
-		{"tower, SR heard for 3 frames only", true, -20000, -20000, 10, 3, 1.0, 10, 0},
+		{"tower, crystal -20 ppm", true, -20000, -20000, 10, 3, 1.0, 0, 95},
+		{"tower, stored value 3.2 ppm off", true, -20000, -23200, 10, 3, 1.0, 0, 95},
+		{"tower, SI window 2 ms", true, -20000, -20000, 2, 3, 1.0, 0, 95},
+		{"tower, 25 % of the blocks lost", true, -20000, -20000, 10, 3, 1.0, 25, 80},
+		{"tower, decodes 1.4 x slower", true, -20000, -20000, 10, 3, 1.4, 10, 80},
+		{"tower, decodes 0.6 x", true, -20000, -20000, 10, 3, 0.6, 10, 80},
+		{"tower, SR heard for 40 frames", true, -20000, -20000, 10, 40, 1.0, 10, 95},
 		{"normal, crystal -10 ppm", false, -10000, -10000, 20, 0, 1.0, 0, 95},
 		{"normal, crystal -6 ppm", false, -6000, -6000, 20, 0, 1.0, 0, 95},
 		{"normal, crystal -20 ppm", false, -20000, -20000, 20, 0, 1.0, 0, 95},
 		{"normal, 15 % of the blocks lost", false, -10000, -10000, 20, 0, 1.0, 15, 80},
-		{"tower, released, and back", true, -20000, -20000, 10, 10, 1.0, 0, 95, .release = true},
+		{"tower, released, and back", true, -20000, -20000, 10, 3, 1.0, 0, 95, .release = true},
 		{"normal, released, and back", false, -10000, -10000, 20, 0, 1.0, 0, 95, .release = true},
+		{"tower, text messages", true, -20000, -20000, 10, 3, 1.0, 0, 95, .texts = true},
+		{"tower, texts, 10 % lost", true, -20000, -20000, 10, 3, 1.0, 10, 90, .texts = true},
+		{"normal, text messages", false, -10000, -10000, 20, 0, 1.0, 0, 95, .texts = true},
+		{"tower, a text wakes the phone", true, -20000, -20000, 10, 3, 1.0, 0, 95, .release = true, .texts = true},
+		{"normal, a text wakes the phone", false, -10000, -10000, 20, 0, 1.0, 0, 95, .release = true, .texts = true},
+		{"normal, texts, 15 % lost", false, -10000, -10000, 20, 0, 1.0, 15, 80, .texts = true},
 	};
 	unsigned runs = 40, grant = 173, failed = 0, only = 99, seed0 = 1;
 	for (int i = 1; i < argc; i++) {
@@ -395,7 +409,7 @@ int main(int argc, char **argv)
 		const unsigned crashed = fork_runs(r, runs, seed0);
 		unsigned answered = 0, attached = 0, tries = 0, late = 0;
 		double drift = 0, hz = 0;
-		unsigned packets = ~0U, longest = 0, reused = 0;
+		unsigned packets = ~0U, longest = 0, reused = 0, links = 0;
 		for (unsigned i = 0; i < runs; i++) {
 			answered += r[i].answered;
 			attached += r[i].attached;
@@ -403,7 +417,8 @@ int main(int argc, char **argv)
 			late += r[i].late_ul;
 			packets = MIN(packets, r[i].packets);	/* of the worst run */
 			longest = MAX(longest, r[i].link_s);
-			reused += r[i].reused;
+			reused += r[i].reused + r[i].broken;
+			links += r[i].links;
 			if (fabs(r[i].drift) > fabs(drift)) drift = r[i].drift;
 			if (fabs(r[i].cfo) > fabs(hz)) hz = r[i].cfo;
 			if (!r[i].attached) r[i].ms = 999999;
@@ -412,10 +427,12 @@ int main(int argc, char **argv)
 		unsigned at[5] = {0};
 		for (unsigned i = 0; i < runs; i++) at[0] += r[i].after_tx, at[1] += r[i].after_cipher, at[2] += r[i].old_key, at[3] += r[i].rel_done, at[4] += r[i].rel_read;
 		reused += at[0] + at[1] + at[2];
-		const bool ok = !crashed && !reused && (cfg.tower || cfg.release || data || rel_state >= 0 ? answered : attached) * 100 >= cfg.min_ok * runs;
+		const bool ok = !crashed && !reused && (cfg.tower || cfg.release || data || cfg.texts || rel_state >= 0 ? answered : attached) * 100 >= cfg.min_ok * runs &&
+				(!cfg.release || rel_state >= 0 || links <= runs + runs / (cfg.texts ? 2 : 4));	/* back with the address it had */
 		failed += !ok;
 		printf("%-36s %4u/%-3u %3u/%-3u %6u/%-6u %6.2f %6.1f us %5.0f Hz %4u late, %u in %u s%s %s", cfg.name, answered, runs, attached, runs,
 		       r[runs / 2].ms, r[runs * 9 / 10].ms, (double)tries / runs, drift, hz, late, packets, longest, reused ? " KEYS MISUSED" : "", ok ? "ok" : "FAIL");
+		if (cfg.release) printf(", %.2f links", (double)links / runs);
 		printf(crashed ? " (%u crashed)\n" : "\n", crashed);
 		if (rel_state >= 0 || getenv("ATTACK")) printf("  release in state %d + %u ms: done in %u runs, read by the phone in %u; after the phone read it: %u cipher calls, %u blocks sent; keys of an earlier sign-in used %u times\n", rel_state, rel_ms, at[3], at[4], at[1], at[0], at[2]);
 		if (data) {	/* the links that brought all of it: their time, the rate of the middle one */

@@ -124,11 +124,19 @@ static struct {
 /* The connection's tower_link (3.5 KB) in RTC slow memory, not the internal heap or .bss: the internal RAM is the
  * subframe-5 overlay's, and the link is a slow control structure. */
 static SDR_RTC_NOINIT struct tower_link g_link;
+/* Next to it: what stays of each card's phone while it is idle, and the text that waits for it (wiped in enb_m4_setup). */
+static SDR_RTC_NOINIT struct { struct tower_ue ues[2]; struct nr_box boxes[2]; } g_kept;
+static void text_in(void *context, unsigned who, const char *to, const char *text)
+{
+	(void)context;
+	sdr_console_printf("text: from card %u to %s: %s\n", who, to, text);
+}
 /* What the UE gets: its address, ours (ping target and DNS server), the TAC of SIB1 (enb_beacon.c), its GUTI. */
 static struct tower_net g_net = {.plmn = {0x00, 0xf1, 0x10} /* 001-01, or the first card's (enb_m4_set_sub) */,
 				 .ue_ip = {10, 45, 0, 2}, .ip = {10, 45, 0, 1}, .tac = {0, 1}, .mme = {0, 1, 1},
 				 .tmsi = {0xc0, 0, 0, 1}, .t3412 = 0xe0, .cipher = true, .apn = "\3lab",
-				 .host = "\5tower\3lab"};
+				 .host = "\5tower\3lab", .ues = g_kept.ues,
+				 .post = {.boxes = g_kept.boxes, .count = 2, .console = "15550100", .text_in = text_in}};
 static SDR_SEM_DEFINE(g_found, 0, 1);
 
 static struct enb_dl1a *g_rar, *g_msg4;   /* stored RAR; a block's DCI, for the cell's gain; freed in enb_m4_init */
@@ -220,6 +228,9 @@ int enb_m4_setup(struct enb_cell *cell)
 	const uint32_t pci = (uint32_t)cell->pci;
 	const struct enb_sib2_info sib2 = ENB_SIB2_INFO_DEFAULT;
 	g.msg3_cfg.pci = pci;
+	memset(&g_kept, 0, sizeof(g_kept));
+	strcpy(g_kept.boxes[0].number, "99910001");
+	strcpy(g_kept.boxes[1].number, "99910002");
 	g.conn.link = &g_link;
 	g.conn.net = &g_net;
 	g.conn.subs = g.subs;
@@ -459,10 +470,38 @@ static void pump(void)
 				   (unsigned)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)));
 		tower_attach_init(&g_link, &g_net, 1, 0, 1, 0);   /* its keys do not stay in RTC memory */
 		if (g.stranger) {
+			wipe(&g_kept, sizeof(g_kept));
 			sdr_console_printf("cell_tower: STOPPED: a device without one of our cards was here. Silent until the next start by hand.\n");
 			enb_stream_stop();
 		}
 	}
+}
+
+/* A line at the console, "t <number> <text>": a text message to a card's phone, 99910001 the first card's. */
+static void typed(uint8_t ch)
+{
+	char *to, *const text = nr_post_typed(ch, &to);
+	if (text) sdr_console_printf("text: to %s: %d\n", to, tower_text(&g_net, to, text));
+}
+
+/* No phone is connected and a text waits for an idle one: its page, in subframe 9 of the frame after the next. Made as a
+ * Msg4, in det.c and det.y; the overlay is free then. */
+static void page(void)
+{
+	uint8_t msg[TOWER_PAGE_BYTES];
+	const uint32_t f = g.now / 10U + 2U;
+	if (!g.msg4 || tower_conn_live(&g.conn) || (int32_t)(f - g.msg4_until) < 0 ||
+	    (int32_t)((uint32_t)sdr_atomic_get(&g.msg3_frame) + 2U - f) >= 0) return;   /* a Msg3 is due: its capture needs det.y */
+	const int who = tower_page(&g_net, g.subs, g.sub_loaded, f, msg);
+	if (who < 0) return;
+	struct enb_page *p = (struct enb_page *)g.det.c;
+	_Static_assert(sizeof(*p) <= sizeof(float) * 2 * ENB_PRACH_NFFT && ENB_PAGE_TBS == 8 * TOWER_PAGE_BYTES, "a page in det.c");
+	p->dl = (struct enb_dl1a){.pci = g.msg3_cfg.pci, .sf = 9, .g = ENB_PAGE_GRANT};
+	if (enb_dl1a_pdsch(&p->dl, msg, ENB_PAGE_TBS, g.det.y) != 0 || enb_live_set(g.msg4, enb_page_band, p, g.det.y) != 0 ||
+	    enb_stream_ctrl(9, &p->dl.g, g.det.y) != 0) return;
+	const bool in_time = g.now < 10U * f;
+	if (in_time) enb_stream_page_frame(f);
+	sdr_console_printf("page: card %d, frame %lu%s\n", who, (unsigned long)f, in_time ? "" : ": too late");
 }
 
 static bool uplink(const uint8_t *pdu, int len)
@@ -473,6 +512,7 @@ static bool uplink(const uint8_t *pdu, int len)
 		[TOWER_CONN_RES_BAD] = "auth: RES MISMATCH -- release",
 		[TOWER_CONN_RESYNC] = "auth: AUTS synch failure -- second challenge",
 		[TOWER_CONN_ATTACHED] = "attach: complete, the UE has its address",
+		[TOWER_CONN_SERVICE] = "service: a phone that was here is back",
 		[TOWER_CONN_BADMSG] = "auth: unexpected NAS -- release",
 	};
 	static uint32_t count[sizeof(what) / sizeof(what[0])];
@@ -480,7 +520,9 @@ static bool uplink(const uint8_t *pdu, int len)
 	const uint32_t frame = g.frame;
 	sdr_random_fill(rand16, sizeof(rand16));
 	sdr_atomic_set(&g.busy, 0);   /* a packet for the PC takes 10 ms on the console: the next capture may come meanwhile */
+	const bool texting = g_link.texting;
 	const enum tower_conn_event ev = tower_conn_ul(&g.conn, g.now / 10U, pdu, (size_t)len, rand16);
+	if (texting && !g_link.texting) sdr_console_printf("text: card %u has it\n", g_link.who);
 	const bool ours = sdr_atomic_cas(&g.busy, 0, 1);
 	g.stranger |= ev == TOWER_CONN_RES_BAD || (ev == TOWER_CONN_REFUSED && g_link.cause && g.conn.bad_m1 == 0x41);   /* an attach */
 	if (!ours) g.grant_wanted |= g.conn.more;   /* at the next turn (pump) */
@@ -529,8 +571,15 @@ static void detect_task(void *arg)
 				   (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
 				   (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 	}
+#ifdef TOWER_HOST
+	tower_host_console = typed;
+#endif
 	for (;;) {
 		sdr_sem_take(&g_found);
+#ifdef TOWER_HOST	/* it reads the port itself while a phone is connected */
+		if (!tower_conn_live(&g.conn))
+#endif
+			for (int ch; (ch = sdr_console_getc()) >= 0;) typed((uint8_t)ch);
 		if (g.kind == M4_NEXT) {
 			pump();
 			sdr_atomic_set(&g.busy, 0);
@@ -634,6 +683,8 @@ static void detect_task(void *arg)
 			if (M4_MSG3_THIRD) sdr_atomic_set(&g.late_frame, (sdr_atomic_val_t)(frame + 3U));   /* 6 + 16 after the RAR */
 		}
 		pump();
+		if (n > 0) enb_stream_page_frame(UINT32_MAX);   /* the RAR needs the subframe 0 that a page takes */
+		else page();
 		sdr_atomic_set(&g.busy, 0);
 		/* One short line (the strongest): console output stalls the radio core's turns. */
 		if (n > 0)

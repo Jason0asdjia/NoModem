@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 
+#include "enb_grid.h"
 #include "enb_rar.h"
 
 struct enb_rrc_setup {
@@ -58,5 +59,17 @@ int enb_msg4_pdsch(struct enb_dl1a *s, const uint8_t identity[6], const struct e
 #define ENB_MSG4_LIVE_L0   3
 #define ENB_MSG4_LIVE_N    9
 #define ENB_MSG4_LIVE_MASK 0x1ffU   /* all: in 5 and 6 the blocks beside the sync signals' six */
+
+/* A page: subframe 9, P-RNTI, TBS 56, on Msg4's PRBs and through its overlay (enb_stream_page_frame). The PDSCH, and in
+ * symbols 7 and 11 the centre CRS, which the stored subframe 9 does not have. */
+#define ENB_PAGE_TBS   56
+#define ENB_PAGE_GRANT ((struct enb_dl1a_grant){.rnti = 0xfffe, .rb_start = ENB_MSG4_RB_START, .nprb = ENB_MSG4_NPRB, \
+						.agg = 8, .cfi = ENB_SI_CFI, .itbs = 1, .n1a = 2, .pcfich = 1})
+struct enb_page {
+	struct enb_dl1a dl;
+	float ref[2 * ENB_NCRS];   /* scratch */
+	int k[ENB_NCRS];
+};
+int enb_page_band(const void *page, int l, float *band);   /* an enb_live_set fill */
 
 #endif /* ENB_MSG4_H_ */

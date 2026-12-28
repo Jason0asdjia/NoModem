@@ -41,6 +41,9 @@ static void set_clock(float cfo)
 								  (cycles_per_us * 1e-6f));
 }
 
+/* A weak cell gives 0.55 to 0.8, noise less than 0.3; the MIB has its own CRC. */
+static const float sync_min = 0.5f;
+
 static int find_mib(struct s3_lte_system_info *info, struct esp_sdr_rx_burst *burst)
 {
 	uint64_t observed;
@@ -52,7 +55,7 @@ static int find_mib(struct s3_lte_system_info *info, struct esp_sdr_rx_burst *bu
 		float coherence;
 		if (esp_sdr_dl_get_pci() < 0 && esp_sdr_dl_find_pci(burst->words, (int)burst->count) != 0) continue;
 		if (esp_sdr_dl_sync(burst->words, burst->count, &start, &sf, &coherence, NULL) == 0 &&
-		    coherence >= 0.8f && fabsf(esp_sdr_dl_get_cfo()) <= (float)S3_LTE_SYNC_CFO_MAX_HZ) {
+		    coherence >= sync_min && fabsf(esp_sdr_dl_get_cfo()) <= (float)S3_LTE_SYNC_CFO_MAX_HZ) {
 			set_clock(esp_sdr_dl_get_cfo());
 			anchor = observed + (int64_t)lround(start * LTE_DL_CYCLES_PER_SAMPLE) - sf * cycles_per_subframe;
 			break;
@@ -67,7 +70,7 @@ static int find_mib(struct s3_lte_system_info *info, struct esp_sdr_rx_burst *bu
 		int again, sf;
 		float coherence;
 		if (esp_sdr_dl_sync(burst->words, burst->count, &again, &sf, &coherence, NULL) != 0 || sf != 0 ||
-		    coherence < 0.8f) continue;
+		    coherence < sync_min) continue;
 		set_clock(esp_sdr_dl_get_cfo());
 		info->cfo = esp_sdr_dl_get_cfo();	/* before a SIB1 fallback's own sync overwrites it */
 		struct esp_sdr_mib mib;

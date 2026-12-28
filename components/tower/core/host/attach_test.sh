@@ -55,13 +55,22 @@ decode eea2 'cipheringAlgorithm: eea2' 'integrityProtAlgorithm: eia2' '128-EEA2 
 	'Flags: 0x014 (RST, ACK)' 'Echo (ping) reply' 'Identifier (BE): 7'
 decode p999 'Attach accept' 'Mobile Country Code (MCC): Private network (999)' 'Mobile Network Code (MNC): Unknown (70)' \
 	'M-TMSI: 3221225473' 'Attach complete' "$ip:icmp"
-decode modem 'PDN type IPv4 only allowed (50)' 'Attach result: Combined EPS/IMSI attach' 'APN: test.phone' 'Procedure transaction identity: 7' 'Attach complete'
+decode modem 'PDN type IPv4 only allowed (50)' 'Attach result: Combined EPS/IMSI attach' 'Location area identification' 'APN: test.phone' 'Procedure transaction identity: 7' 'Attach complete'
 decode second 'PDN IPv4: 10.45.0.3' 'M-TMSI: 3221225474' 'Attach complete'
 decode caps '= UEA1: Supported' 'algorithm UIA1: Supported' 'algorithm GEA1: Supported'
 decode reject 'Message Type: Attach reject' 'PLMN not allowed (11)'
 decode first 'Message Type: Service reject' 'Message Type: Tracking area update reject' \
 	'UE identity cannot be derived by the network (9)' 'Message Type: Detach accept' 'rrcConnectionRelease-r8' \
 	'releaseCause: other'
+decode texts 'Attach result: Combined EPS/IMSI attach' 'AURV: SMS only (2)' 'Location area identification' 'TMSI/P-TMSI/M-TMSI.*: 1 ' \
+	'Message Type: Downlink NAS transport' 'Message Type: Uplink NAS transport' 'CP-ACK' 'RP-DATA (Network to MS)' 'RP-DATA (MS to Network)' 'RP-ACK (MS to Network)' \
+	'RP-ACK (Network to MS)' 'RP-ERROR (Network to MS)' 'Unassigned (unallocated) number' 'SMS-DELIVER' 'SMS-SUBMIT' 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCD' 'Hello neighbour'
+decode back 'Security header for the SERVICE REQUEST message' 'securityModeComplete-r8' 'rrcConnectionReconfigurationComplete-r8' 'drb-Identity: 1' 'Wake up' 'I am back' "$ip:icmp"
+decode texts2 '128-EEA2 (2)' 'dedicatedInfoNAS'
+decode back2 'cipheringAlgorithm: eea2' "$ip:icmp"
+text2pcap -q -l 148 texts_page.txt texts_page.pcap 2>/dev/null
+tshark -r texts_page.pcap -V -o 'uat:user_dlts:"User 1 (DLT=148)","lte-rrc.pcch","0","","0",""' > texts_page.tshark 2>/dev/null
+for want in 'pagingRecordList: 1 item' 's-TMSI' 'mmec: 01' 'm-TMSI: c0000001' 'cn-Domain: ps'; do grep -q -- "$want" texts_page.tshark || { echo "  page: '$want' missing"; rc=1; }; done
 
 echo; echo "=== NAS MAC and ciphering (Python, OpenSSL) ==="
 if python3 -I -c 'import cryptography' 2>/dev/null; then

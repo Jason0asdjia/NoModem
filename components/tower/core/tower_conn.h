@@ -22,7 +22,11 @@ enum {
 	TOWER_CONN_SPREAD = 5,	/* ... and in that hold, after so many resends, one goes only every so many polls */
 	TOWER_CONN_STUCK = 500,	/* Attached, the UE is heard, but it does not acknowledge the oldest packet: the release;
 				 * it comes back by itself */
-	TOWER_CONN_IDLE = 30000,	/* Frames without uplink data before the release: a new attach costs more */
+#ifndef TOWER_IDLE_FRAMES	/* a lab variant (TOWER_DEFS): how soon a quiet phone goes idle */
+#define TOWER_IDLE_FRAMES 30000
+#endif
+	TOWER_CONN_IDLE = TOWER_IDLE_FRAMES,	/* Frames without uplink data before the release */
+	TOWER_CONN_YIELD = 500,	/* ... when a text waits for another card's phone: one connection at a time */
 	TOWER_CONN_QUIET = 10,	/* Frames without an uplink block from which some subframes 1 listen for preambles */
 	TOWER_CONN_PROBE = 1000,	/* Frames without an uplink block before a poll asks whether the UE is there */
 };
@@ -35,6 +39,7 @@ enum tower_conn_event {
 	TOWER_CONN_RES_BAD,	/* RES wrong: only the release */
 	TOWER_CONN_RESYNC,	/* Synch failure: the same subscriber once more */
 	TOWER_CONN_ATTACHED,
+	TOWER_CONN_SERVICE,	/* A phone that was here is back: no challenge, its bearer follows */
 	TOWER_CONN_BADMSG,	/* Neither Authentication Response nor Failure: release, and the caller logs why */
 };
 

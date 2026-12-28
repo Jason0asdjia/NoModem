@@ -1,0 +1,2 @@
+# Used when UMTS_CELL_PART=send is in the environment at configure time (CMakeLists.txt).
+CONFIG_UMTS_CELL_SEND=y

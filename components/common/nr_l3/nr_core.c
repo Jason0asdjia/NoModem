@@ -306,30 +306,7 @@ static int first_nas(struct nr_core *c, uint8_t *msg, size_t size)
 	return p[2] == NR_DEREG_REQUEST ? 0 : -ENOTSUP;
 }
 
-static int answer_text(struct nr_core *c, uint8_t kind, uint8_t ti, uint8_t ref, uint8_t cause)
-{
-	uint8_t cp[7];
-	return send_transport(c, 2, cp, nr_text_answer(true, kind, ti, ref, cause, cp), 0, 0, false);
-}
-
-static bool same(const char *a, const char *b) { return a && b && *a && !strcmp(a + (a[0] == '+'), b + (b[0] == '+')); }
-
-static struct nr_box *box(const struct nr_core *c, const char *number)
-{
-	for (unsigned i = 0; c->boxes && i < c->count; i++) if (same(c->boxes[i].number, number)) return c->subs[i].pages = 0, &c->boxes[i];
-	return NULL;
-}
-
-/* A phone's text for one of our cards into its box, or to the cell itself. 0, or why not (24.011 8.2.5.4). */
-static uint8_t post(struct nr_core *c, const struct nr_text *t)
-{
-	struct nr_box *const b = box(c, t->number);
-	if (!b && !same(c->console, t->number)) return 1;		/* no such number */
-	if (!b) return c->text_in ? c->text_in(c->context, c->who, t->number, t->text) : (void)0, 0;
-	if (b->size) return 41;						/* one is there: later */
-	b->size = (uint8_t)nr_text_forward(t, c->boxes[c->who].number, b->cp, sizeof(b->cp));
-	return b->size ? 0 : 111;
-}
+static struct nr_post texts(const struct nr_core *c) { return (struct nr_post){c->boxes, c->count, c->console, c->text_in, c->context}; }
 
 static int transport(struct nr_core *c, const uint8_t *p, size_t n)
 {
@@ -342,13 +319,13 @@ static int transport(struct nr_core *c, const uint8_t *p, size_t n)
 		return session(c, in, size, dnn, len);
 	}
 	if ((p[3] & 15) != 2) return send_transport(c, p[3] & 15, in, size, 0, cause_no_transport, false);
-	struct nr_text t;
-	nr_text_read(false, in, size, &t);
-	if (t.kind == NR_TEXT_NONE) return -ENOTSUP;
-	if (t.kind == NR_TEXT_CP_ACK) return 0;
-	const int rc = in[1] == 1 ? answer_text(c, NR_TEXT_CP_ACK, t.ti, 0, 0) : 0;
-	if (t.kind == NR_TEXT_REPORT && c->texting) c->boxes[c->who].size = 0, c->texting = false;
-	return rc || t.kind != NR_TEXT_MESSAGE ? rc : answer_text(c, NR_TEXT_REPORT, t.ti, t.ref, post(c, &t));
+	const struct nr_post post = texts(c);
+	uint8_t out[2][8];
+	int rc = 0, to;
+	const int answers = nr_post_up(&post, c->who, &c->texting, in, size, out, &to);
+	if (to >= 0) c->subs[to].pages = 0;
+	for (int i = 0; i < answers && !rc; i++) rc = send_transport(c, 2, out[i] + 1, out[i][0], 0, 0, false);
+	return answers < 0 ? answers : rc;
 }
 
 static int nas_in(struct nr_core *c, uint8_t *msg, size_t size)
@@ -673,11 +650,10 @@ void nr_core_tick(struct nr_core *c, uint32_t now)
 
 int nr_core_text(struct nr_core *c, const char *to, const char *from, const char *text)
 {
-	struct nr_box *const b = box(c, to);
-	if (!b) return -ENOENT;
-	if (b->size) return -EBUSY;
-	b->size = (uint8_t)nr_text_write(true, 0, 0, "0", from, text, b->cp, sizeof(b->cp));
-	return b->size ? 0 : -EINVAL;
+	const struct nr_post post = texts(c);
+	const int i = nr_post_text(&post, to, from, text);
+	if (i >= 0) c->subs[i].pages = 0;
+	return i < 0 ? i : 0;
 }
 
 int nr_core_page(struct nr_core *c, uint32_t frame, uint8_t out[8])

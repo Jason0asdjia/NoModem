@@ -83,3 +83,16 @@ int enb_msg4_pdsch(struct enb_dl1a *s, const uint8_t identity[6], const struct e
 	const int tbs = msg4_pdu(&s->g, identity, r, pdu);
 	return tbs < 0 ? -1 : enb_dl1a_pdsch(s, pdu, tbs, work);
 }
+
+int enb_page_band(const void *page, int l, float *band)
+{
+	struct enb_page *p = (struct enb_page *)(uintptr_t)page;
+	for (int port = 0; port < 2 && (l == 7 || l == 11); port++) {
+		enb_crs_symbol(p->dl.pci, p->dl.sf, l, port, p->ref, p->k);
+		for (int i = 0; i < ENB_NCRS; i++) {
+			const unsigned b = (unsigned)(p->k[i] - (300 - ENB_LIVE_SC / 2));
+			if (b < ENB_LIVE_SC) band[2 * b] += p->ref[2 * i], band[2 * b + 1] += p->ref[2 * i + 1];
+		}
+	}
+	return enb_dl1a_band(&p->dl, l, band);
+}

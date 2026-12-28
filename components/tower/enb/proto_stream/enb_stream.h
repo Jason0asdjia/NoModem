@@ -63,6 +63,8 @@ bool enb_stream_sf5_free(void);
  *  - sf 2: g alone, a DCI 0 (cfi 1 or 2, an MBSFN subframe's), silent after it; off the TX mask, transmitted only in
  *    the frame named by enb_stream_sf2_frame (stream frames; the default, -1, is never). The UE's PUSCH answers four
  *    subframes later, in subframe 6 of the same frame.
+ *  - sf 9: g alone, a page's DCI, in the buffer of subframe 5's NDI 0; on air with the overlay (the page's data) in the one
+ *    frame named by enb_stream_page_frame, before that frame begins. The subframe 0 after it is left out: no time to stage it.
  * work: ENB_CTRL_WORK bytes, 16-byte aligned, internal RAM; in a task above the PBCH builder (a grant waits for these
  * 2.4 to 3.3 ms; a PBCH not built in time is left out) and below the stager. 0 or -1. */
 struct enb_dl1a_grant;
@@ -70,6 +72,7 @@ struct enb_dl1a_grant;
 void enb_stream_stop(void);
 int enb_stream_ctrl(int sf, const struct enb_dl1a_grant *g, void *work);
 void enb_stream_sf2_frame(uint32_t frame);
+void enb_stream_page_frame(uint32_t frame);
 
 /* Gap function: called on the radio core after each burst, with the TX session open on the downlink, when subframe
  * sf (absolute, since the stream began) is the first one off the TX mask; next is the next transmitted one and t_sf

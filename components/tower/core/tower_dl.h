@@ -10,8 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* DL-DCCH DLInformationTransfer (UPER) carrying dedicatedInfoNAS. nas <= 127 octets (single-octet
- * length determinant). Returns the length or -ENOSPC/-EINVAL. */
+/* DL-DCCH DLInformationTransfer (UPER) carrying dedicatedInfoNAS. nas <= 255 octets. Returns the length or -ENOSPC/-EINVAL. */
 int tower_rrc_dl_information_transfer(uint8_t transaction, const uint8_t *nas, size_t size,
 				      uint8_t *out, size_t cap);
 

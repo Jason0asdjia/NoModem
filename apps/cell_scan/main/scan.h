@@ -17,6 +17,7 @@ struct sib1_info {
 	} plmn[6];
 	unsigned tac, cell_id;
 	bool barred, tdd;
+	int tdd_config, tdd_ssp; /* TDD: UL/DL configuration 0..6 and special subframe pattern 0..8; else -1 */
 };
 int sib1_cell(const uint8_t *b, int size, struct sib1_info *out);
 

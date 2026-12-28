@@ -347,6 +347,21 @@ static bool hold_keep(void *arg)
 	return false;
 }
 
+static void hold_text_in(void *arg, const char *from, const char *text)
+{
+	(void)arg;
+	struct lte_event_text evt = {0};
+	strlcpy(evt.from, from, sizeof(evt.from));
+	strlcpy(evt.text, text, sizeof(evt.text));
+	post(LTE_EVENT_TEXT, &evt, sizeof(evt));
+}
+
+static void hold_text_done(void *arg, bool ok)
+{
+	(void)arg;
+	post(LTE_EVENT_TEXT_DONE, &ok, sizeof(ok));
+}
+
 static const struct lte_ue_hold hold = {
 	.up = hold_up, .next_ul = hold_next_ul, .dl = hold_dl, .keep = hold_keep,
 };
@@ -414,7 +429,9 @@ static lte_ue_err_t link_once(lte_ue_t *ue, struct lte_event_connecting *count, 
 	lte.stats.links++;
 	const uint16_t bearers = lte.stats.bearers;
 	lte.silent = false;
-	lte_ue_err_t err = lte_ue_hold(ue, &lte.config.tower, &hold);
+	struct lte_ue_hold h = hold;
+	if (lte.config.texts) h.text_in = hold_text_in, h.text_done = hold_text_done;
+	lte_ue_err_t err = lte_ue_hold(ue, &lte.config.tower, &h);
 	const bool had_ip = lte.up;	/* IP_EVENT_PPP_GOT_IP was posted: link_down posts the LOST_IP */
 	link_down();
 	if (lte.silent && err == LTE_UE_OK) {	/* the silent-link watch ended it */
@@ -576,6 +593,12 @@ void lte_netif_stop(esp_netif_t *netif)
 	(void)netif;
 	lte.stop = true;
 	if (st.wake) (void)xSemaphoreGive(st.wake);	/* ends the radio task's wait between sign-ins */
+}
+
+esp_err_t lte_netif_send_text(const char *number, const char *text)
+{
+	const lte_ue_err_t err = lte_ue_send_text(number, text);
+	return err == LTE_UE_OK ? ESP_OK : err == LTE_UE_ERR_RADIO_BUSY ? ESP_ERR_INVALID_STATE : ESP_ERR_INVALID_ARG;
 }
 
 void lte_netif_stats(struct lte_netif_stats *out)

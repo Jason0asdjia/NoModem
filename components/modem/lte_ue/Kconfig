@@ -37,6 +37,16 @@ menu "LTE cell and board"
             Pin the phone to this cell: another one on the frequency is never joined, however strong, neither at the
             sign-in nor at a re-join or a new sync. The cell not heard: the phone does not transmit.
 
+    config LTE_UE_STAY_S
+        int "Stay connected this long after the last packet (s)"
+        range 5 86400
+        default 60
+        help
+            Networks end the connection of a phone that is quiet for some 10 s; it keeps its address. So long after its last
+            packet the phone connects again at once: the next packet goes out sooner, and packets to the phone reach it.
+            It costs no data, but some transmit time (about 4 ms a second) and the radio task's core. Then the phone rests,
+            and the next packet waits a few seconds.
+
     config LTE_BOARD_XTAL_PPB
         int "Board: crystal correction (parts per billion, 0: auto)"
         default 0

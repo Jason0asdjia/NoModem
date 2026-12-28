@@ -32,7 +32,7 @@ gives you.
 | Command | What |
 |---|---|
 | `scan` | Every 100 kHz of the FDD downlink bands the radio reaches (1840-1880, 1930-2020, 2110-2200, 2350-2360, 2620-2690 MHz); any key stops it (every `scan` form), the table then shows what it found so far |
-| `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
+| `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz) or `scan 41` (TDD, 2496–2690 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
 | `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. No SIB1, so no operator name |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
@@ -44,11 +44,13 @@ gives you.
 | `heap` | Free internal RAM, its low point, and the unused stack of the scan task |
 
 **The table:** frequency, band, cell number (PCI), FDD or TDD, width and antenna ports (from the cell's MIB),
-signal (dB, relative to this board's input) and SNR. For 10, 15 and 20 MHz FDD cells with 2 or 4 ports, `details`
-shows the cell's SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity. 15 and 20 MHz need
+signal (dB, relative to this board's input) and SNR. For 10, 15 and 20 MHz FDD cells and 15 and 20 MHz TDD cells with 2
+or 4 ports, `details` shows the cell's SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity;
+TDD cells also their UL/DL configuration and special subframe pattern (`TDD config 2/7`). 15 and 20 MHz need
 a board with PSRAM (`details: 15/20 MHz cells need a board with PSRAM`). Other widths say `details: 10, 15 and 20
-MHz cells only for now`; 1-port cells say `details: 2- and 4-port cells only for now`. TDD cells are listed as not
-supported; extended-CP cells (rare) may be missed. Every cell also gets one `JSON` line.
+MHz cells only for now`; 1-port cells say `details: 2- and 4-port cells only for now`. 10 MHz TDD cells give their
+MIB only (`TDD: SIB1 of 10 MHz TDD cells not yet`); extended-CP cells (rare) may be missed, and TDD ones say `TDD
+extended CP: not supported`. Every cell also gets one `JSON` line.
 A very strong cell (for example one cabled to the board) also reaches the radio 16, 32 or 48 MHz away from its
 frequency, because the 16 MS/s capture folds them onto each other. The scanner re-checks every cell it finds with a
 40 MS/s capture, where such copies land elsewhere, and lists only the real one.
@@ -275,8 +277,8 @@ idf.py set-target esp32s3
 idf.py build flash
 ```
 
-This standard build is made for a normal phone. Our own S3 phone (`apps/lte_sockets`) cannot sign in to it yet: that
-worked only with a special lab build of the cell ([Roadmap](roadmap.md)).
+This standard build is made for a normal phone. For our own S3 phone (`apps/lte_sockets`) the cell needs two more options in
+its build: `export TOWER_DEFS="M4_MSG3_THIRD=1;M4_SI_WINDOW=1"`.
 
 Without `CELL_TOWER_LAB=1` the board refuses to start the cell. Set it before the first `set-target`, in a new build
 folder. The cell stops by itself after 30 minutes; reset the board and start it again for more.
@@ -310,6 +312,9 @@ python3 scripts/lab/internet.py /dev/ttyACM0
 
 The phone then reaches what the computer reaches: slowly, about 6 kB/s down and 4 kB/s up. Nobody reaches the phone from
 outside. Ctrl-C ends it.
+
+**Text messages.** Type `t 99910001 Hello` in that program: the text goes to the first card's phone, `99910002` is
+the second card's. What a phone sends to `15550100` appears there; texts between the two cards work, too. Nothing leaves the cell.
 
 ## The 5G cell and phone
 
@@ -377,6 +382,61 @@ the PC Python 3 with `pyserial` and the speech coder's library (Debian, Ubuntu: 
 The PC prints `call: taken`, and at the end how many frames came, how many were lost or late, and where it saved what a
 listener would have heard (`.build/calls/`, never part of the repository).
 
+## The 3G cell and phone
+
+`apps/umts_cell` is a small 3G test cell, `apps/umts_phone` a 3G phone **for this cell only**, still work in progress. How far each is:
+[README](../README.md#progress). Both use one frequency: 2140 MHz down, 1950 MHz up (band 1).
+
+> **Shielded lab or licence only**, as for the 4G test cell above: cable first, test devices and test SIMs only. **A phone on this cell reaches
+> nobody by a call, and emergency calls are refused.**
+
+**One board or two.** One board alone sends and listens by turns: sign-in, text messages and slow data. For phone calls and
+faster data one board sends and a second one hears, each with its own cable to the phone, both on the PC's USB.
+
+Run the scanner once on each board first: all of them use the crystal value it stores, and the cell does not start without one. Then:
+
+```sh
+cd apps/umts_cell                            # the phone: apps/umts_phone and UMTS_PHONE_LAB=1
+export UMTS_CELL_LAB=1                       # transmit allowed: lab only
+# export UMTS_CELL_PART=send                 # two boards: the sending one ...
+# export UMTS_CELL_PART=hear                 # ... and the hearing one (it has no transmit code)
+idf.py set-target esp32s3
+idf.py -p <port> build flash
+```
+
+Set these before the first `set-target`, with a new build folder for each part. From the repository root, let the PC take the port:
+
+```sh
+python3 scripts/lab/internet.py <port>                                   # one board
+python3 scripts/lab/umts_two.py <port of the sender> <port of the ear>   # two boards; needs libopencore-amrnb0 for calls
+```
+
+What you type there goes to the cell. Start it with one line, up to two cards on it:
+
+```
+s <seconds> <power step, 0 to 8> <barred, 0 or 1> <options> <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
+```
+
+Options: 1 for larger data blocks (faster), 2 for encryption, 3 for both, 0 for none. **Phone calls work without encryption only** (options 0 or
+1), and with mobile data switched off on the phone. Start with a low power step.
+
+| Type | What |
+|---|---|
+| `t 99910001 Hello` | A text to the first card's phone; `99910002` is the second card's. A phone's texts to `15550100` appear here |
+| `o 99910001 15550123` | Two boards: calls the phone, with that number shown. `e` hangs up. A phone's own call is taken at once |
+| any other key | The cell falls silent at once |
+
+The far end of a call says a made-up vowel. What the phone says is only counted, never kept.
+
+**The limits:** network codes 001 and 999 only, low power, one phone in a call. A run starts below 60 C
+and stops at 95 C. How hot the chip gets depends on the board: alone at power step 5, one had 51 C after 2 minutes, another 95 C after 80 s;
+two boards stayed at 64 C.
+After each run the board restarts and waits for the next line.
+
+**Our 3G phone** takes no card: it has a made-up one, `999700000000001` with the published test keys of 3GPP TS 35.208 (set 1), and that
+goes on the cell's start line. Use it with the cell on one board. `s 20` listens for 20 seconds; `a 60 2` signs in, opens a data
+session and pings the cell for 60 seconds, at power step 2 of 0 to 3.
+
 ## Tests on a PC
 
 They need no board and send nothing. Linux, a C compiler with 32-bit support (`gcc-multilib`); with `tshark` and Python's
@@ -389,6 +449,8 @@ They need no board and send nothing. Linux, a C compiler with 32-bit support (`g
 | `components/tower/core/host/build.sh run`, `inet_test.sh`, `components/tower/enb/host/run.sh` | The 4G cell: sign-in, internet, radio side |
 | `components/common/nr_l3/host/run.sh` | 5G messages, keys, phone and cell against each other |
 | `components/modem/nr_ue/host/run.sh` | The 5G phone's access and sign-in against the cell's code |
+| `components/common/umts/host/run.sh` | 3G ciphers against published values, messages, phone and cell against each other |
+| `components/tower/umts/host/run.sh` | The 3G apps themselves, each a process, over a made-up cable |
 
 The checks on GitHub run these. Three more are optional and not run there: `components/common/nr/host/run.sh` needs recordings
 of 5G cells and `components/tower/nr/host/run.sh` srsRAN 4G's source and build (it judges the 5G cell's signals), which are not

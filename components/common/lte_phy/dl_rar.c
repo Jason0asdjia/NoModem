@@ -973,7 +973,14 @@ static const uint8_t CONV_PERM[32] = {1,17,9,25,5,21,13,29,3,19,11,27,7,23,15,31
 				      0,16,8,24,4,20,12,28,2,18,10,26,6,22,14,30};
 static int parity7(unsigned v) { v &= 0x7F; v ^= v >> 4; v ^= v >> 2; v ^= v >> 1; return v & 1; }
 
-static unsigned viterbi_best_state(const int32_t *score)
+/* The sign of each received value (generator g) in the branch metric of butterfly j (states 2 j, 2 j + 1), for pie_vit_core(). */
+#define VIT_SIGN(j, g) (__builtin_parity(2 * (j) & (g)) ? -1 : 1)
+#define VIT_SIGN8(j, g) {VIT_SIGN(j, g), VIT_SIGN(j + 1, g), VIT_SIGN(j + 2, g), VIT_SIGN(j + 3, g), \
+			 VIT_SIGN(j + 4, g), VIT_SIGN(j + 5, g), VIT_SIGN(j + 6, g), VIT_SIGN(j + 7, g)}
+#define VIT_SIGN24(j) {VIT_SIGN8(j, 0133), VIT_SIGN8(j, 0171), VIT_SIGN8(j, 0165)}
+const int16_t pie_vit_sign[4][3][8] __attribute__((aligned(16))) = {VIT_SIGN24(0), VIT_SIGN24(8), VIT_SIGN24(16), VIT_SIGN24(24)};
+
+static unsigned viterbi_best_state(const int16_t *score)
 {
 	unsigned state = 0;
 	for (unsigned i = 1; i < 64; i++) {
@@ -984,23 +991,59 @@ static unsigned viterbi_best_state(const int32_t *score)
 	return state;
 }
 
-static unsigned viterbi_traceback(const uint64_t *trace, int nbits, unsigned state, uint8_t *out)
+/* From the state after step end - 1 back to the one before step first. */
+static unsigned viterbi_traceback(const uint8_t *trace, int first, int end, unsigned state, uint8_t *out)
 {
-	for (int t = nbits - 1; t >= 0; t--) {
+	for (int t = end - 1; t >= first; t--) {
 		if (out) {
-			out[t] = state >> 5;
+			out[t - first] = state >> 5;
 		}
-		state = ((state << 1) & 63U) | ((trace[t] >> state) & 1U);
+		state = ((state << 1) & 63U) | ((trace[(t >> 3) * 64 + (int)state] >> (t & 7)) & 1U);
 	}
 	return state;
 }
 
+#ifndef __XTENSA__
+/* The host's model of pie_vit.S: butterfly j takes old states 2 j, 2 j + 1 to new states j, j + 32. */
+static int vit_sat(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
+void pie_vit_core(int16_t *m, const int16_t *y, int steps, uint8_t *trace, const int16_t *sign, int16_t *tmp)
+{
+	for (int s = 0; s < steps; s++, y += 3, trace += 64) {
+		const int16_t *in = s & 1 ? tmp : m;
+		int16_t *to = s & 1 ? m : tmp;
+		for (int j = 0; j < 32; j++) {
+			const int16_t *g = sign + 24 * (j / 8) + j % 8;
+			const int bm = vit_sat(vit_sat(y[0] * g[0] + y[1] * g[8]) + y[2] * g[16]);
+			const int low = vit_sat(in[2 * j] + bm), low_odd = vit_sat(in[2 * j + 1] - bm);
+			const int high = vit_sat(in[2 * j] - bm), high_odd = vit_sat(in[2 * j + 1] + bm);
+			trace[(j / 16) * 32 + j % 16] = low_odd > low ? 0xff : 0;
+			trace[(j / 16) * 32 + j % 16 + 16] = high_odd > high ? 0xff : 0;
+			to[j] = (int16_t)(low_odd > low ? low_odd : low);
+			to[j + 32] = (int16_t)(high_odd > high ? high_odd : high);
+		}
+	}
+}
+void pie_vit_pack(const uint32_t steps[8][16], uint32_t trace[16])
+{
+	for (int i = 0; i < 16; i++) {
+		uint32_t bits = 0;
+		for (int t = 7; t >= 0; t--) bits = bits << 1 | (steps[t][i] & 0x01010101U);
+		trace[(i & 3) | (i & 4) << 1 | (i & 8) >> 1] = bits;
+	}
+}
+#endif
+
+/* tb_viterbi()'s trace memory for n bits, in uint64_t: 64 bytes for each 8 of its 3 n steps, 16-byte aligned. */
+#define VIT_TRACE(n) ((3 * (n) + 7) / 8 * 8)
+
 /* Positive LLR = coded bit 0. A best path with equal start and end states solves the tail-biting constraint;
- * else continue wrap-around and take the middle traversal. */
+ * else continue wrap-around and take the middle traversal. The add-compare-select runs on the vector unit: soft
+ * values within +-384, so that the int16 metrics, rebased every 16 steps, never saturate (their spread is 36 times
+ * that at most, 16 steps add 48 times). An equal pair keeps the even old state. */
 static bool tb_viterbi(const float *llr, int nbits, uint8_t *out, uint64_t *tb, bool try_first,
 		       const volatile bool *stop)
 {
-	int16_t soft[3 * 64]; /* up to the 59-bit DCI 2 word with CRC (dl_crnti.c) */
+	int16_t soft[3 * (59 + 7)]; /* up to the 59-bit DCI 2 word with CRC (dl_crnti.c), its first 7 steps again */
 	float peak = 1e-12f;
 	for (int i = 0; i < 3 * nbits; i++) {
 		float magnitude = fabsf(llr[i]);
@@ -1008,61 +1051,37 @@ static bool tb_viterbi(const float *llr, int nbits, uint8_t *out, uint64_t *tb, 
 			peak = magnitude;
 		}
 	}
-	float scale = 4096.0f / peak;
+	float scale = 384.0f / peak;
 	for (int i = 0; i < 3 * nbits; i++) {
 		soft[i] = (int16_t)(llr[i] * scale);
 	}
+	memcpy(soft + 3 * nbits, soft, 3 * 7 * sizeof(*soft));
 
-	uint8_t branch[32];
-	for (unsigned i = 0; i < sizeof(branch); i++) {
-		unsigned reg = 2 * i;
-		branch[i] = parity7(reg & 0133U) | (parity7(reg & 0171U) << 1) |
-			    (parity7(reg & 0165U) << 2);
-	}
-
-	int32_t buffers[2][64] = {{0}};
-	int32_t *previous = buffers[0];
-	int32_t *next = buffers[1];
-	for (int copy = 0; copy < 3; copy++) {
+	int16_t metric[64] __attribute__((aligned(16))) = {0}, tmp[96] __attribute__((aligned(16)));
+	uint32_t steps[8][16] __attribute__((aligned(16)));
+	uint8_t *trace = (uint8_t *)tb;
+	for (int t = 0, end = try_first ? nbits : 3 * nbits;;) {
 		/* The other core found the grant: abandon this candidate. */
 		if (stop && *stop) return false;
-		const int16_t *input = soft;
-		for (int i = 0; i < nbits; i++, input += 3) {
-			int metric[8];
-			for (unsigned bits = 0; bits < 8; bits++) {
-				metric[bits] = (bits & 1 ? -input[0] : input[0]) +
-					       (bits & 2 ? -input[1] : input[1]) +
-					       (bits & 4 ? -input[2] : input[2]);
-			}
-			uint32_t low = 0, high = 0;
-			for (int state = 31; state >= 0; state--) {
-				int even = previous[2 * state];
-				int odd = previous[2 * state + 1];
-				int bm = metric[branch[state]];
-				/* Both edge bits occur in each polynomial: flipping one reverses the branch metric, both restore it. */
-				bool choose_low_odd = odd - bm > even + bm;
-				bool choose_high_odd = odd + bm > even - bm;
-				next[state] = choose_low_odd ? odd - bm : even + bm;
-				next[state + 32] = choose_high_odd ? odd + bm : even - bm;
-				low = (low << 1) | choose_low_odd;
-				high = (high << 1) | choose_high_odd;
-			}
-			tb[copy * nbits + i] = ((uint64_t)high << 32) | low;
-			int32_t *swap = previous;
-			previous = next;
-			next = swap;
+		/* Up to the next multiple of 8, or to end; an odd end takes one step more, then tmp holds the metrics at end. */
+		const int left = (end - t + 1) & ~1, n = 8 - (t & 7) < left ? 8 - (t & 7) : left;
+		pie_vit_core(metric, soft + 3 * (t % nbits), n, (uint8_t *)steps[t & 7], pie_vit_sign[0][0], tmp);
+		pie_vit_pack(steps, (uint32_t *)(trace + (t >> 3) * 64));
+		t += n;
+		if ((t & 15) == 0) {
+			const int16_t base = metric[0];
+			for (int i = 0; i < 64; i++) metric[i] = (int16_t)(metric[i] - base);
 		}
-		if (copy == 0 && try_first) {
-			unsigned last = viterbi_best_state(previous);
-			if (viterbi_traceback(tb, nbits, last, out) == last) {
-				return true;
-			}
+		if (t < end) continue;
+		unsigned last = viterbi_best_state(end & 1 ? tmp : metric);
+		if (end == 3 * nbits) {
+			last = viterbi_traceback(trace, 2 * nbits, end, last, NULL);
+			(void)viterbi_traceback(trace, nbits, 2 * nbits, last, out);
+			return true;
 		}
+		if (viterbi_traceback(trace, 0, nbits, last, out) == last) return true;
+		end = 3 * nbits;
 	}
-	unsigned last = viterbi_best_state(previous);
-	unsigned middle = viterbi_traceback(tb + 2 * nbits, nbits, last, NULL);
-	(void)viterbi_traceback(tb + nbits, nbits, middle, out);
-	return true;
 }
 
 /* SFBC matched filter of one RE pair, given each port's channel summed over the pair. */
@@ -1510,7 +1529,7 @@ static bool pdcch_candidate(const float *candidate, int aggregation,
 					pdcch_exact_codeword(llr, bits);
 	if (!exact) {
 		if (exact_only) return false;
-		uint64_t trace[3 * dci_bits];
+		uint64_t trace[VIT_TRACE(dci_bits)] __attribute__((aligned(16)));
 		if (!tb_viterbi(llr, dci_bits, bits, trace, true, stop)) return false;
 	}
 	unsigned expected = dl_crc16(bits, dci_payload_bits);
@@ -2235,7 +2254,7 @@ static DL_COLD int mib_decode_once(const uint32_t* words, int n, int start, stru
 	float* seq = pusch_arena_alloc(sizeof(float) * 480);
 	float* acc = pusch_arena_alloc(sizeof(float) * 120);
 	float* pm = pusch_arena_alloc(sizeof(float) * 64);
-	uint64_t* tb = pusch_arena_alloc(sizeof(uint64_t) * 3 * 40);
+	uint64_t* tb = pusch_arena_alloc(sizeof(uint64_t) * VIT_TRACE(40));
 	if (!seq || !acc || !pm || !tb) return -13;
 	srsran_sequence_state_t st;
 	srsran_sequence_state_init(&st, PCI);

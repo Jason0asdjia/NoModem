@@ -9,3 +9,5 @@ CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 # CONFIG_ESPTOOLPY_FLASHMODE_QIO is not set
 # transmit gain step (17 for 10 MHz): as proven on the lab's 20 MHz cable
 CONFIG_LTE_NETIF_TX_GAIN=14
+# the interrupt watchdog of every tick from IRAM, not from the ROM: a jump in its ROM stub twice did not jump (panic at 0x40000deb)
+CONFIG_HAL_WDT_USE_ROM_IMPL=n

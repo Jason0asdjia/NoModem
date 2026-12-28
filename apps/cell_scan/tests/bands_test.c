@@ -10,6 +10,7 @@ int main(void)
 	static const int expected[][3] = {
 		{1, 2110, 2170}, {2, 1930, 1990}, {3, 1840, 1880}, {4, 2110, 2155}, {7, 2620, 2690},
 		{23, 2180, 2200}, {25, 1930, 1995}, {30, 2350, 2360}, {66, 2110, 2200}, {70, 1995, 2020},
+		{34, 2010, 2025}, {38, 2570, 2620}, {39, 1880, 1920}, {40, 2300, 2400}, {41, 2496, 2690},
 	};
 	int32_t range[2];
 	for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
@@ -18,10 +19,13 @@ int main(void)
 		assert(range[1] == expected[i][2] * 1000);
 	}
 	assert(!scan_band_range(0, range));
+	assert(!scan_band_range(20, range));
 	assert(!scan_band_range(99, range));
 	/* A label is a best guess, not the inverse of a range lookup. */
 	assert(scan_band(2110000) == 1);
 	assert(scan_band(1995000) == 25);
 	assert(scan_band(2200100) == 0);
+	assert(scan_band_tdd(2600000) == 38);
+	assert(scan_band_tdd(2625000) == 41);
 	return 0;
 }

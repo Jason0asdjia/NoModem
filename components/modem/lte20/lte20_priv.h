@@ -60,6 +60,8 @@ void *l20_alloc(size_t n);
 extern struct l20_mem l20;
 /* The cell's REG tables (lte_regs_make), made by lte20_rx_sync() or lte20_cell_set() from the PCI and the MIB. */
 extern struct lte_regs l20_regs;
+/* A TDD cell (lte20_cell_set_tdd()): DCI 0/1A sizes and fields, the subframes' PSS/SSS REs. */
+extern bool l20_tdd;
 
 /* Input samples per subframe offset: symbol l's useful part starts at this 30.72 MS/s sample. */
 static inline int l20_symbol_offset(int l)

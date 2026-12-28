@@ -70,11 +70,11 @@ static sdr_atomic_t g_sf0_more_frame;
  * subframe 5's own runs (its PDSCH, where the overlay is mixed in), one for each NDI, since a connection's blocks
  * differ in nothing else and building one takes 4 ms; and subframe 2's, g_sf2. */
 static struct st_ctrl { uint8_t *data; struct enb_dl1a_grant g; } g_ctrl[3];
-static struct st_sf *g_sf5_data, *g_sf2;
+static struct st_sf *g_sf5_data, *g_sf2, *g_page;
 static struct enb_dl1a_grant g_si_grant;   /* SIB1's DCI, in every subframe 5 */
 static float g_mult5;
 static uint32_t g_pci;
-static uint32_t *g_lut[3];
+static uint32_t *g_lut[2];
 static uint32_t g_pbch_out;              /* PBCH banks left out: the builder had not made this frame's (g_pbch_built) */
 static uint32_t g_pbch_run_max;          /* the most frames in a row without it in one of its two banks */
 #ifdef ESP_PLATFORM
@@ -99,8 +99,8 @@ static sdr_atomic_t g_sf5_done;          /* the last frame whose subframe 5 the 
 static int g_live5_l0, g_live5_n;        /* enb_stream_set_sf5_live */
 static unsigned g_live5_mask;
 static sdr_atomic_t g_sf2_frame;         /* the one frame subframe 2 is transmitted in, or -1 */
+static sdr_atomic_t g_page_frame;        /* the one frame whose subframe 9 is g_page, or -1 */
 static int g_built;
-
 
 /* ---- build ------------------------------------------------------------------------------------------------- */
 
@@ -231,10 +231,12 @@ void enb_stream_free(void)
 	}
 	free(g_sf5_data);
 	free(g_sf2);
-	g_sf5_data = g_sf2 = NULL;
+	free(g_page);
+	g_sf5_data = g_sf2 = g_page = NULL;
 	sdr_atomic_set(&g_sf2_frame, -1);
+	sdr_atomic_set(&g_page_frame, -1);
 	sdr_atomic_set(&g_sf0_more_frame, -1);
-	for (int k = 0; k < 3; k++) {
+	for (int k = 0; k < 2; k++) {
 		free(g_lut[k]);
 		g_lut[k] = NULL;
 	}
@@ -259,15 +261,42 @@ void enb_stream_set_sf5_live(int l0, int nsym, unsigned mask)
 }
 
 void enb_stream_sf2_frame(uint32_t frame) { sdr_atomic_set(&g_sf2_frame, (sdr_atomic_val_t)frame); }
+void enb_stream_page_frame(uint32_t frame) { sdr_atomic_set(&g_page_frame, (sdr_atomic_val_t)(g_page ? frame : UINT32_MAX)); }
+static bool sf_page(uint32_t sf) { return sf % 10U == 9U && (uint32_t)sdr_atomic_get(&g_page_frame) == sf / 10U; }
+
+/* A page's subframe 9: the control region, then the stored subframe 9's runs (its CRS) and zeros between them, dense up to the
+ * overlay's end. */
+static struct st_sf *page_build(void)
+{
+	static const uint8_t zero[1024];
+	const struct st_sf *o = g_own[9];
+	int first, end, at = ENB_CTRL_LEN(ENB_SI_CFI), k = 0;
+	enb_live_span(g_live5_l0, g_live5_n, &first, &end);
+	struct st_sf *s = (struct st_sf *)malloc(sizeof(*s) + (size_t)(2 * o->n + 2 + end / (int)sizeof(zero)) * sizeof(struct st_run));
+	if (!s) return NULL;
+	*s = (struct st_sf){o->lut, 1};
+	s->run[0] = (struct st_run){0, (uint16_t)at, g_ctrl[0].data};
+	while (at < end) {
+		while (k < o->n && o->run[k].first + o->run[k].count <= at) k++;
+		const struct st_run *r = k < o->n ? &o->run[k] : NULL;
+		const bool own = r && r->first <= at;
+		int to = own ? r->first + r->count : at + (int)sizeof(zero);
+		if (!own && r && r->first < to) to = r->first;
+		if (!own && to > end) to = end;
+		s->run[s->n++] = (struct st_run){(uint16_t)at, (uint16_t)(to - at), own ? r->data + (at - r->first) : (uint8_t *)zero};
+		at = to;
+	}
+	return s;
+}
 
 int enb_stream_ctrl(int sf, const struct enb_dl1a_grant *g, void *work)
 {
 	const struct enb_dl1a_grant two[2] = {g_si_grant, *g};
-	struct st_ctrl *c = &g_ctrl[sf == 5 ? g->ndi : 2];
+	struct st_ctrl *c = &g_ctrl[sf == 5 ? g->ndi : sf == 9 ? 0 : 2];
 	if (c->data && !memcmp(&c->g, g, sizeof(*g))) return 0;   /* it is there already */
 	c->g = *g;
 	if (c->data && (sf == 5 ? enb_ctrl_build(g_pci, 5, two, 2, g_mult5, c->data, ENB_CTRL_LEN(ENB_SI_CFI), work)
-				: enb_ctrl_build(g_pci, sf, g, 1, g_mult5, c->data, g_sf2->run[0].count, work)) == 0)
+				: enb_ctrl_build(g_pci, sf, g, 1, g_mult5, c->data, ENB_CTRL_LEN(g->cfi), work)) == 0)
 		return 0;
 	c->g.rnti = 0;
 	sdr_console_printf("enb_stream: no control region for subframe %d\n", sf);
@@ -335,7 +364,8 @@ int enb_stream_build(const struct enb_cell *cell, unsigned crs_mask, unsigned he
 	c0.more = g_more0;
 	c5.more = g_more5;
 	c0.more_ctx = c5.more_ctx = g_more_ctx;
-	const float p0 = sf_peak(cell, 0, enb_beacon_provider, &c0), p5 = sf_peak(cell, 5, enb_beacon_provider, &c5);
+	const float p0 = sf_peak(cell, 0, enb_beacon_provider, &c0);
+	float p5 = sf_peak(cell, 5, enb_beacon_provider, &c5);
 	float pc = 1e-9f;
 	if (p0 <= 0.0f || p5 <= 0.0f) goto out;
 	for (int k = 0; k < 8; k++) {
@@ -345,12 +375,12 @@ int enb_stream_build(const struct enb_cell *cell, unsigned crs_mask, unsigned he
 		const float pk = sf_peak(cell, crs_order[k], enb_fill_provider, &cf);
 		if (pk > pc) pc = pk;
 	}
-	float top = p0 > p5 ? p0 : p5;
-	if (pc > top) top = pc;
+	/* The CRS subframes at subframe 5's scale: a page puts its control region and its data into subframe 9 (page_build). */
+	if (pc > p5) p5 = pc;
+	const float top = p0 > p5 ? p0 : p5;
 	g_lut[0] = lut_new((float)cell->peak * p0 / top);
 	g_lut[1] = lut_new((float)cell->peak * p5 / top);
-	if (crs_mask) g_lut[2] = lut_new((float)cell->peak * pc / top);
-	if (!g_lut[0] || !g_lut[1] || (crs_mask && !g_lut[2])) goto out;
+	if (!g_lut[0] || !g_lut[1]) goto out;
 
 	int d0 = -1, d1 = -1;   /* subframe 5 dense over its overlay's span */
 	if (g_live5_n) enb_live_span(g_live5_l0, g_live5_n, &d0, &d1);
@@ -443,7 +473,7 @@ int enb_stream_build(const struct enb_cell *cell, unsigned crs_mask, unsigned he
 		if (!(crs_mask & (1U << f))) continue;
 		struct enb_fill cf;
 		if (enb_fill_ctx(&cf, cell, f) != 0) goto out;
-		g_own[f] = sf_build(cell, f, enb_fill_provider, &cf, ST_Q_PEAK / pc, g_lut[2], &w, heap_reserve, &bytes,
+		g_own[f] = sf_build(cell, f, enb_fill_provider, &cf, ST_Q_PEAK / p5, g_lut[1], &w, heap_reserve, &bytes,
 				    -1, -1, ENB_STREAM_CRS_PIECES);
 		if (!g_own[f]) {
 			sdr_console_printf("enb_stream: no memory for CRS subframe %d (reserve %u)\n", f, heap_reserve);
@@ -454,6 +484,7 @@ int enb_stream_build(const struct enb_cell *cell, unsigned crs_mask, unsigned he
 		total += bytes;
 		sdr_console_printf("enb_stream: CRS sf%d %u runs %u bytes\n", f, g_own[f]->n, bytes);
 	}
+	if (g_live5_n && g_own[9] && !(g_page = page_build())) sdr_console_printf("enb_stream: no memory for pages\n");
 	g_built = 1;
 	rc = 0;
 	sdr_console_printf("enb_stream: CRS mask 0x%03x built, %u bytes stored, heap_int_free=%u largest=%u\n",
@@ -552,7 +583,8 @@ static uint32_t g_zero_words, g_exp_words;
 static void stage_slot(uint32_t s)
 {
 	const int b = (int)(s % 3U), lo = bank_lo[b], hi = bank_hi[b];
-	const struct st_sf *cur = g_sf[(s / 3U) % 10U], *prev = g_bank_has[b];
+	const bool page = sf_page(s / 3U);
+	const struct st_sf *cur = page ? g_page : g_sf[(s / 3U) % 10U], *prev = g_bank_has[b];
 	uint32_t *bank = g_bank[b];
 	int a, e;
 	/* Subframe 0's banks 1 and 2 carry the PBCH, which changes every frame: always re-stage and mix; subframe 5
@@ -575,6 +607,9 @@ static void stage_slot(uint32_t s)
 		else if (!have || miss) {   /* a frame counts as without when either bank is */
 			if (++run > g_pbch_run_max) g_pbch_run_max = run;
 		} else run = 0;
+	} else if (g_live5 && page) {
+		lv = g_live5;
+		mx = g_pie_mix5;
 	} else if (g_live5 && cur == g_own[5]) {
 		/* A block's DCI and data in all of this subframe 5 or in none: as its first staged bank found it (the
 		 * block may be set between two banks). Not before a Msg3 capture: no time. */
@@ -640,11 +675,11 @@ static unsigned g_cut;
  * bank only, and banks 1 and 2 hold the next subframe's from the gap before, as if it began a gap itself (a bank
  * with the PBCH takes ~0.9 ms to stage, more than a slot). */
 static unsigned g_short;
-static bool sf_short(uint32_t sf) { return (g_short >> (sf % 10U)) & 1U; }
+static bool sf_short(uint32_t sf) { return (g_short >> (sf % 10U)) & 1U && !sf_page(sf); }
 
 static bool sf_tx(uint32_t sf)
 {
-	if ((g_tx_mask >> (sf % 10U)) & 1U) return true;
+	if ((g_tx_mask >> (sf % 10U)) & 1U) return !(sf % 10U == 0U && sf && sf_page(sf - 1U));	/* no time to stage it after a page */
 	return sf % 10U == 2U && g_sf2 && (uint32_t)sdr_atomic_get(&g_sf2_frame) == sf / 10U;   /* a one-frame grant */
 }
 

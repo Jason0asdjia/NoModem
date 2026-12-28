@@ -222,6 +222,11 @@ def clock():
         if n % 50 == 0: print(f'internet: {len(tcps)} TCP connections, {len(udps)} UDP', flush=True)
 
 
+def typed():
+    """Thread: what is typed here goes to the board as it is: "t <number> <text>", a text message from the cell."""
+    for line in sys.stdin: out.put(b'\n' + line.encode())      # first the end of an answer that no phone waited for
+
+
 def write():
     """Thread: a write ends when the board has read it all. With a phone in trouble that takes seconds: no lock here."""
     while True: board.write(out.get())
@@ -261,6 +266,7 @@ def main(names):
     signal.signal(signal.SIGINT, signal.default_int_handler)                 # a shell's background job ignores Ctrl+C
     thread(clock)
     thread(write)
+    thread(typed)
     try: listen()
     except (OSError, KeyboardInterrupt) as reason: print('internet off', reason)
 

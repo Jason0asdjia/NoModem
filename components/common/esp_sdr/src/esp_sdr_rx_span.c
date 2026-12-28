@@ -8,6 +8,9 @@
 
 #include <errno.h>
 
+#include <esp_cpu.h>
+#include <esp_intr_alloc.h>
+
 #include "esp_sdr_priv.h"
 
 #define DUMP_WRITE_INDEX_REG 0x60033d60U
@@ -294,6 +297,116 @@ int esp_sdr_rx_capture_ring_at(enum esp_sdr_rate rate, enum esp_sdr_rate then, c
 	key = sdr_irq_mask();
 	ret = ring_locked((const uint32_t[]){ring_bits(rate), ring_bits(then)}, (const uint32_t[]){sdr_cycles_per_sec() / hz, sdr_cycles_per_sec() / hz2}, at,
 			  changes, slack, at_cycle, fn, user, ring);
+	sdr_irq_restore(key);
+	sdr_mutex_unlock(&esp_sdr_lock);
+	return ret;
+}
+
+static uint32_t stream_lead;
+
+static IRAM_ATTR void stream_wake(void *arg)
+{
+	uint32_t v;
+
+	(void)arg;
+	__asm__ __volatile__("rsr.ccompare1 %0\nwsr.ccompare1 %0\nrsync" : "=&r"(v));	/* a write takes the request back */
+}
+
+int esp_sdr_rx_stream_sleep(uint32_t lead_us)
+{
+	static uint8_t have;
+	const uint32_t core = (uint32_t)esp_cpu_get_core_id();
+
+	stream_lead = 0;
+	if (lead_us == 0U) return 0;
+	if (!(have >> core & 1U)) {
+		if (esp_intr_alloc(ETS_INTERNAL_TIMER1_INTR_SOURCE, ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3, stream_wake, NULL, NULL) != ESP_OK) return -EIO;
+		have |= (uint8_t)(1U << core);
+	}
+	stream_lead = lead_us * (sdr_cycles_per_sec() / 1000000U);
+	return 0;
+}
+
+/* The stream (esp_sdr_rx.h). Run c (samples c * RUN .. (c + 1) * RUN, both later by what the changes came late) lies in bank c % 2 at its
+ * sample numbers modulo the ring. The CPU cannot read a bank while the engine has it: so before the engine comes into a bank, sentinels
+ * are laid where it will begin and where it should leave, and when it has left they tell the run's first word and its last. */
+IRAM_ATTR __attribute__((noinline)) static int stream_locked(uint32_t ctrl, uint32_t per, uint64_t *t0, esp_sdr_rx_stream_fn_t fn, void *user)
+{
+	enum { RUN = ESP_SDR_RX_STREAM_RUN, LATE = ESP_SDR_RX_STREAM_LATE };
+	uint32_t saved, start, seen, n, late = 0;
+
+	(void)esp_sdr_rx_gain_refresh();
+	mark(span_bank[0], RING_WORDS - SPAN_LEAD, SPAN_LEAD);	/* the engine starts at word 0 */
+	mark(span_bank[0], RUN, LATE);
+	mark(span_bank[1], RUN - SPAN_LEAD, SPAN_LEAD + LATE);
+	mark(span_bank[1], 0, LATE);
+	saved = DUMP_USAGE_READ();
+	REG_WRITE(DUMP_CTRL_REG, 0);
+	REG_WRITE(DUMP_CONFIG_REG, DUMP_CONFIG_IQ);
+	REG_WRITE(DUMP_CTRL_REG, ctrl);
+	select_bank(saved, 0);
+	*t0 = sdr_cycles64();
+	REG_WRITE(DUMP_CTRL_REG, ctrl | DUMP_CTRL_RUN);
+	start = sdr_cycles32();
+	n = seen = write_index();
+	for (uint32_t c = 0;; c++) {
+		const uint32_t *const bank = span_bank[c % 2U];
+		const uint32_t at = (c + 1U) * RUN, from = (at - RUN + late) & RING_MASK;
+		uint32_t end = 0, lead, moved = sdr_cycles32();
+		int rc = 0;
+
+		while (rc == 0 && (int32_t)(n - at) < 0) {
+			const uint32_t w = write_index();
+
+			if (w != seen) moved = sdr_cycles32();
+			else if (sdr_cycles32() - moved > RING_WORDS * per) rc = -ETIMEDOUT;
+			n += (w - seen) & RING_MASK;
+			seen = w;
+		}
+		select_bank(saved, (c + 1U) % 2U);
+		lead = first_written(bank, from - late - SPAN_LEAD, SPAN_LEAD + LATE);	/* the sentinels before its first word */
+		while (end < LATE && bank[(at + end) & RING_MASK] != SENTINEL) end++;	/* the words after the run's nominal end */
+		if (rc == 0 && (lead != SPAN_LEAD + late || end == LATE)) rc = -EIO;
+		if (rc == 0) {
+			const uint32_t count = RUN - late + end, first = MIN(count, RING_WORDS - from);
+
+			if (!fn(user, bank + from, first, bank, count - first, start + (at + RUN - 128U) * per)) {
+				/* This bank again, for the run after the next. */
+				mark(span_bank[c % 2U], at + RUN - SPAN_LEAD, SPAN_LEAD + LATE);
+				mark(span_bank[c % 2U], at, LATE);
+				late = end;
+				if (stream_lead) {
+					const uint32_t due = start + (at + RUN) * per - stream_lead;
+
+					__asm__ __volatile__("wsr.ccompare1 %0\nrsync" : : "r"(due));
+					while ((int32_t)(due - sdr_cycles32()) > 0) {
+						__asm__ __volatile__("waiti 0");	/* opens the interrupts and halts the core until one comes */
+						(void)sdr_irq_mask();
+					}
+				}
+				continue;
+			}
+		}
+		REG_WRITE(DUMP_CTRL_REG, 0);
+		esp_sdr_dump_disarm(saved);
+		return rc;
+	}
+}
+
+int esp_sdr_rx_stream(enum esp_sdr_rate rate, uint64_t *t0, esp_sdr_rx_stream_fn_t fn, void *user)
+{
+	const uint32_t hz = esp_sdr_rx_rate_hz(rate);
+	unsigned int key;
+	int ret;
+
+	if (hz == 0U) return -EINVAL;
+	sdr_mutex_lock(&esp_sdr_lock);
+	if (!esp_sdr_ready) {
+		sdr_mutex_unlock(&esp_sdr_lock);
+		return -EAGAIN;
+	}
+	key = sdr_irq_mask();
+	ret = stream_locked(ring_bits(rate), sdr_cycles_per_sec() / hz, t0, fn, user);
 	sdr_irq_restore(key);
 	sdr_mutex_unlock(&esp_sdr_lock);
 	return ret;

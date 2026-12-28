@@ -111,4 +111,10 @@ static inline unsigned rrc_read(struct rrc_bits *in, unsigned count)
 	return value;
 }
 
+/* Viterbi add-compare-select on the vector unit (pie_vit.S; the host's C model in dl_rar.c). */
+void pie_vit_core(int16_t *m, const int16_t *y, int steps, uint8_t *trace, const int16_t *sign, int16_t *tmp);
+extern const int16_t pie_vit_sign[4][3][8];
+/* Eight steps' decisions as it writes them -> a byte a state, bit t = step t. */
+void pie_vit_pack(const uint32_t steps[8][16], uint32_t trace[16]);
+
 #endif

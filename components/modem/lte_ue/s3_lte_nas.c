@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "s3_lte_nas.h"
+#include "sms.h"
 
 #include <errno.h>
 #include <string.h>
 
 uint8_t s3_lte_ue_band = 1;
+struct s3_lte_texts *s3_lte_texts;
 
 enum {
 	emm_discriminator = 0x07,
@@ -20,6 +22,7 @@ enum {
 	esm_discriminator = 0x02,
 	apn_iei = 0x28,
 	pco_iei = 0x27,
+	guti_iei = 0x50,
 };
 
 /* Parse a downlink EMM message (protected ones by inner type, unverified). Returns 0, -EBADMSG or
@@ -279,6 +282,7 @@ static int attach_accept(const uint8_t *nas, size_t size, struct s3_lte_bearer *
 	if (size < 7 || nas[0] != emm_discriminator || nas[1] != S3_LTE_EMM_ATTACH_ACCEPT) return -EBADMSG;
 	struct s3_lte_drb drb = bearer->drb;
 	uint8_t keep = bearer->flags & S3_LTE_BEARER_SRB2;
+	if (s3_lte_texts && (nas[2] & 7U) == 2) keep |= S3_LTE_BEARER_TEXTS;
 	*bearer = (struct s3_lte_bearer){.drb = drb, .flags = keep};
 	/* T3412 (V), TAI list (LV), ESM message container (LV-E). */
 	size_t at = 4;
@@ -315,6 +319,12 @@ static int attach_accept(const uint8_t *nas, size_t size, struct s3_lte_bearer *
 		if (esm[e] == pco_iei && n > 3) pco_dns(esm + e + 2, n - 2, bearer);
 		e += n;
 	}
+	/* The GUTI, first among the optional IEs or behind others: its last five octets are the S-TMSI. */
+	for (size_t g = at + 2 + esm_size, n; g < size && (n = optional_ie_size(nas + g, size - g)) != 0; g += n) {
+		if (nas[g] != guti_iei || n != 13) continue;
+		memcpy(bearer->tmsi, nas + g + 8, sizeof(bearer->tmsi));
+		bearer->flags |= S3_LTE_BEARER_TMSI;
+	}
 	bearer->flags |= S3_LTE_BEARER_ACCEPTED;
 	return 0;
 }
@@ -329,6 +339,29 @@ static int attach_complete(const struct s3_lte_bearer *bearer, uint8_t *out)
 	out[5] = bearer->pti;
 	out[6] = S3_LTE_ESM_ACTIVATE_DEFAULT_BEARER_ACCEPT;
 	return 7;
+}
+
+/* A plain Downlink NAS Transport: a text that came goes to its owner, a report ends ours. The reply is the CP-ACK. */
+static int text(struct s3_lte_nas_sec *sec, const uint8_t *nas, size_t size, uint8_t *reply, size_t capacity)
+{
+	struct s3_lte_texts *x = s3_lte_texts;
+	uint8_t plain[3 + 7] = {emm_discriminator, S3_LTE_EMM_UPLINK_NAS_TRANSPORT};
+	struct nr_text t;
+	if (size < 5 || nas[2] > size - 3) return -EBADMSG;
+	nr_text_read(true, nas + 3, nas[2], &t);
+	if (t.kind == NR_TEXT_NONE) return -ENOTSUP;
+	if ((t.kind == NR_TEXT_REPORT || t.kind == NR_TEXT_FAILED) && x->sent) {
+		x->sent = false;
+		x->size = 0;
+		x->done(x->arg, t.kind == NR_TEXT_REPORT);
+	}
+	if (t.kind == NR_TEXT_MESSAGE) {
+		x->report_size = (uint8_t)nr_text_answer(false, NR_TEXT_REPORT, t.ti, t.ref, 0, x->report);
+		x->in(x->arg, t.number, t.text);
+	}
+	if (nas[4] != 1) return 0;	/* only a CP-DATA is acknowledged */
+	plain[2] = (uint8_t)nr_text_answer(false, NR_TEXT_CP_ACK, t.ti, 0, 0, plain + 3);
+	return s3_lte_nas_protect(sec, 2, plain, 3U + plain[2], reply, capacity);
 }
 
 int s3_lte_nas_answer_sec(const uint8_t *nas, size_t size,
@@ -379,6 +412,9 @@ int s3_lte_nas_answer_sec(const uint8_t *nas, size_t size,
 				if (n == 0) n = attach_complete(bearer, sec->plain);
 				if (n > 0) n = s3_lte_nas_protect(sec, 2, sec->plain, (size_t)n, reply, capacity);
 				if (n > 0 && auth) *auth = S3_LTE_NAS_ATTACH_COMPLETE;
+			} else if (n == 0 && msg->type == S3_LTE_EMM_DOWNLINK_NAS_TRANSPORT && s3_lte_texts) {
+				n = text(sec, body, body_size, reply, capacity);
+				if (n > 0 && auth) *auth = S3_LTE_NAS_TEXT;
 			} else if (n == 0 && msg->type == S3_LTE_EMM_ATTACH_REJECT) {
 				msg->cause = body_size >= 3 ? body[2] : 0;
 				n = 0;
@@ -439,6 +475,7 @@ static uint8_t reply_kind(uint8_t auth)
 	case S3_LTE_NAS_SMC_REJECT: return S3_LTE_REPLY_NAS_SMC_REJECT;
 	case S3_LTE_NAS_ESM_INFO_RESPONSE: return S3_LTE_REPLY_ESM_INFO_RESPONSE;
 	case S3_LTE_NAS_ATTACH_COMPLETE: return S3_LTE_REPLY_ATTACH_COMPLETE;
+	case S3_LTE_NAS_TEXT: return S3_LTE_REPLY_TEXT;
 	default: return S3_LTE_REPLY_NONE;
 	}
 }
@@ -446,12 +483,18 @@ static uint8_t reply_kind(uint8_t auth)
 void s3_lte_srb1_session_start(struct s3_lte_srb1_session *s)
 {
 	s3_lte_nas_sec_clear(&s->nas);
-	s3_lte_as_sec_clear(&s->as);
 	wipe(&s->bearer, sizeof(s->bearer));
+	s3_lte_srb1_session_back(s);
+}
+
+void s3_lte_srb1_session_back(struct s3_lte_srb1_session *s)
+{
+	s3_lte_as_sec_clear(&s->as);
+	s->bearer.flags &= (uint8_t)~(S3_LTE_BEARER_ACCEPTED | S3_LTE_BEARER_SRB2);
 	wipe(&s->ded, sizeof(s->ded));
 	wipe(s->followup, sizeof(s->followup));
 	wipe(s->nas_pdu, sizeof(s->nas_pdu));
-	s->dl_count = 0;
+	s->dl_count = s->srb2_count = 0;
 	s->ul_count[0] = 1; /* SN 0: RRCConnectionSetupComplete */
 	s->ul_count[1] = 0;
 	s->followup_kind = s->followup_srb = s->followup_size = 0;
@@ -482,26 +525,38 @@ static int srb_pdu(struct s3_lte_srb1_session *s, unsigned srb, const uint8_t *r
 int s3_lte_rrc_ul_information_transfer(const uint8_t *nas, size_t size, uint8_t *out, size_t capacity)
 {
 	size_t pos = 0;
-	if (size > 127 || size + 3 > capacity) return -ENOSPC;
-	memset(out, 0, size + 3);
+	const bool wide = size > 127;	/* Its length in two octets */
+	const size_t bytes = size + 3 + wide;
+	if (size > 255 || bytes > capacity) return -ENOSPC;
+	memset(out, 0, bytes);
 	/* c1, ulInformationTransfer, criticalExtensions c1, r8, no nonCriticalExtension, dedicatedInfoNAS: 11 bits; length. */
 	write_bits(out, &pos, S3_LTE_RRC_UL_INFORMATION_TRANSFER << 6, 11);
-	write_bits(out, &pos, size, 8);
+	write_bits(out, &pos, size | (wide ? 0x8000U : 0), wide ? 16 : 8);
 	for (size_t i = 0; i < size; i++) write_bits(out, &pos, nas[i], 8);
-	return (int)size + 3;
+	return (int)bytes;
 }
 
 /* ULInformationTransfer: SRB2 once set up (TS 36.331 5.6.2.2) if possible, else SRB1. */
 static int ul_nas(struct s3_lte_srb1_session *s, const uint8_t *nas, size_t size,
 		  uint8_t *srb, uint8_t *out, size_t capacity)
 {
-	uint8_t rrc[S3_LTE_NAS_REPLY_BYTES + 4];
-	int n = s3_lte_rrc_ul_information_transfer(nas, size, rrc, sizeof(rrc));
+	int n = capacity > 5 ? s3_lte_rrc_ul_information_transfer(nas, size, out + 1, capacity - 5) : -ENOSPC;
 	if (n < 0) return n;
 	*srb = (s->bearer.flags & S3_LTE_BEARER_SRB2) && s->srb2_tx ? 2 : 1;
-	n = srb_pdu(s, *srb, rrc, (size_t)n, true, out, capacity);
-	wipe(rrc, sizeof(rrc));
-	return n;
+	return srb_pdu(s, *srb, out + 1, (size_t)n, true, out, capacity);
+}
+
+int s3_lte_srb1_text(struct s3_lte_srb1_session *s, const uint8_t *cp, size_t n, uint8_t *srb, uint8_t *out, size_t capacity)
+{
+	uint8_t *plain = s->nas.plain;
+	if (n > 255 || n + 3 > sizeof(s->nas.plain)) return -EINVAL;
+	plain[0] = emm_discriminator;
+	plain[1] = S3_LTE_EMM_UPLINK_NAS_TRANSPORT;
+	plain[2] = (uint8_t)n;
+	memcpy(plain + 3, cp, n);
+	const int k = s3_lte_nas_protect(&s->nas, 2, plain, n + 3, s->nas_pdu, sizeof(s->nas_pdu));
+	wipe(plain, n + 3);
+	return k < 0 ? k : ul_nas(s, s->nas_pdu, (size_t)k, srb, out, capacity);
 }
 
 static unsigned peek_bits(const uint8_t *bytes, size_t bit, unsigned count)
@@ -607,6 +662,8 @@ static int rrc_reconfiguration(struct s3_lte_srb1_session *s,
 				}
 			}
 			if (rrcd.drb.parsed) s->bearer.drb = rrcd.drb;
+			/* After a Service Request no Attach Accept comes: the bearer is there with its DRB. */
+			if (rrcd.drb.parsed && (s->bearer.flags & S3_LTE_BEARER_TMSI)) s->bearer.flags |= S3_LTE_BEARER_ACCEPTED;
 		}
 	}
 	uint8_t complete[2];
@@ -642,13 +699,16 @@ int s3_lte_srb1_answer(struct s3_lte_srb1_session *s, const struct s3_softsim_pr
 {
 	*ev = (struct s3_lte_srb1_event){.rrc = -1, .srb = 1};
 	*msg = (struct s3_lte_nas_dl){0};
-	if (size < 6 || size > 0xffff) {
+	const bool srb2 = size & S3_LTE_SRB2_PDU;
+	uint32_t *const next = srb2 ? &s->srb2_count : &s->dl_count;
+	size &= ~(size_t)S3_LTE_SRB2_PDU;
+	if (size < 6 || size > 0xffff || (srb2 && s->as.state == S3_LTE_AS_SEC_NONE)) {
 		ev->rrc = -EBADMSG;
 		return -EBADMSG;
 	}
-	uint32_t count = s3_lte_pdcp_count_estimate(s->dl_count, pdcp[0] & 31U, 5);
+	uint32_t count = s3_lte_pdcp_count_estimate(*next, pdcp[0] & 31U, 5);
 	if (s->as.state != S3_LTE_AS_SEC_NONE) {
-		int rc = s3_lte_pdcp_srb_unprotect(&s->as, S3_LTE_SRB1_BEARER, count, s->as.dl_cipher,
+		int rc = s3_lte_pdcp_srb_unprotect(&s->as, srb2 ? S3_LTE_SRB2_BEARER : S3_LTE_SRB1_BEARER, count, s->as.dl_cipher,
 						   pdcp, size);
 		if (rc) return rc;
 	}
@@ -661,7 +721,7 @@ int s3_lte_srb1_answer(struct s3_lte_srb1_session *s, const struct s3_softsim_pr
 		return nas;
 	}
 	ev->rrc = (int8_t)header.message;
-	s->dl_count = count + 1U;
+	*next = count + 1U;
 
 	int n;
 	uint8_t code = 0xff;
@@ -678,6 +738,12 @@ int s3_lte_srb1_answer(struct s3_lte_srb1_session *s, const struct s3_softsim_pr
 		if (n > 0) {
 			ev->reply = reply_kind(code);
 			n = ul_nas(s, reply, (size_t)n, &ev->srb, out, capacity);
+		}
+		if (n > 0 && s3_lte_texts && s3_lte_texts->report_size) {	/* the text's report behind our CP-ACK */
+			const int m = s3_lte_srb1_text(s, s3_lte_texts->report, s3_lte_texts->report_size, &s->followup_srb, s->followup, sizeof(s->followup));
+			s->followup_size = (uint8_t)(m > 0 ? m : 0);
+			s->followup_kind = ev->followup = m > 0 ? S3_LTE_REPLY_TEXT : S3_LTE_REPLY_NONE;
+			s3_lte_texts->report_size = 0;
 		}
 		wipe(reply, sizeof(reply));
 		break;

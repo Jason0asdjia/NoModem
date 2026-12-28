@@ -40,7 +40,10 @@ void s3_softsim_set(const struct s3_softsim_profile *profile);
 bool s3_softsim_loaded(void);
 void s3_softsim_clear(void);
 
-/* Build the initial SRB1 message from the loaded profile. */
+/* The Msg3's RRCConnectionRequest, and with it the choice: attach anew, or come back (s3_softsim_hold_on). */
+void s3_softsim_msg3(uint8_t ccch[6]);
+bool s3_softsim_back(void);	/* this sign-in is a coming back */
+/* Build the initial SRB1 message from the loaded profile: the Attach or the Service Request, as the Msg3 said. */
 int s3_softsim_prepare_attach(uint8_t transaction, uint8_t *out, size_t capacity);
 
 /* Serialized per sequence state; the updated state is persisted before a response is released.
@@ -57,10 +60,13 @@ enum s3_lte_emm_type {
 	S3_LTE_EMM_AUTHENTICATION_RESPONSE = 0x53,
 	S3_LTE_EMM_AUTHENTICATION_REJECT = 0x54,
 	S3_LTE_EMM_IDENTITY_REQUEST = 0x55,
+	S3_LTE_EMM_SERVICE_REJECT = 0x4e,
 	S3_LTE_EMM_AUTHENTICATION_FAILURE = 0x5c,
 	S3_LTE_EMM_SECURITY_MODE_COMMAND = 0x5d,
 	S3_LTE_EMM_SECURITY_MODE_COMPLETE = 0x5e,
 	S3_LTE_EMM_SECURITY_MODE_REJECT = 0x5f,
+	S3_LTE_EMM_DOWNLINK_NAS_TRANSPORT = 0x62,
+	S3_LTE_EMM_UPLINK_NAS_TRANSPORT = 0x63,
 };
 
 /* ESM message types (TS 24.301 table 9.8.2). */
@@ -122,7 +128,7 @@ struct s3_lte_nas_dl {
 	uint8_t cause;		/* Security Mode Reject cause sent, or 0. */
 };
 
-/* UL-DCCH ULInformationTransfer-r8 carrying a NAS message of at most 127 bytes (UPER). Returns its length or -ENOSPC. */
+/* UL-DCCH ULInformationTransfer-r8 carrying a NAS message (UPER). Returns its length or -ENOSPC. */
 int s3_lte_rrc_ul_information_transfer(const uint8_t *nas, size_t size, uint8_t *out, size_t capacity);
 
 /* Outcome of an answered Authentication Request, for logs. */
@@ -135,6 +141,7 @@ enum s3_lte_nas_auth {
 	S3_LTE_NAS_SMC_REJECT = 0x41,		/* Security Mode Reject, msg->cause */
 	S3_LTE_NAS_ESM_INFO_RESPONSE = 0x42,	/* ESM Information Response */
 	S3_LTE_NAS_ATTACH_COMPLETE = 0x43,	/* Attach Complete (Attach Accept stored) */
+	S3_LTE_NAS_TEXT = 0x44,			/* CP-ACK for a part of a text message */
 };
 
 /* Default EPS bearer of the attach (TS 24.301 8.2.1, 8.3.6) and its DRB. */
@@ -143,14 +150,30 @@ enum {
 	S3_LTE_BEARER_IPV4 = 0x02,	/* ipv4 valid */
 	S3_LTE_BEARER_DNS = 0x04,	/* dns valid (PCO container 0x000d) */
 	S3_LTE_BEARER_SRB2 = 0x08,	/* The reconfiguration added SRB2 */
+	S3_LTE_BEARER_TMSI = 0x10,	/* tmsi valid: a Service Request can bring the bearer back */
+	S3_LTE_BEARER_TEXTS = 0x20,	/* Attached for text messages, too */
 };
 
 struct s3_lte_bearer {
 	uint8_t flags;			/* S3_LTE_BEARER_* */
 	uint8_t ebi, pti, pdn_type;
 	uint8_t ipv4[4], dns[4];
+	uint8_t tmsi[5];		/* S-TMSI (MME code, M-TMSI) of the Attach Accept's GUTI */
 	struct s3_lte_drb drb;		/* From radioResourceConfigDedicated; drb.parsed */
 };
+
+/* Text messages over NAS (TS 24.301 5.6.3, the inside: sms.h), one of ours at a time. */
+struct s3_lte_texts {
+	void (*in)(void *arg, const char *from, const char *text);
+	void (*done)(void *arg, bool ok);	/* The network has our text, or it failed */
+	void *arg;
+	uint8_t cp[184];		/* Ours */
+	volatile uint8_t size;		/* 0: none */
+	bool sent;			/* ... it waits for the network's report */
+	uint8_t ref;
+	uint8_t report[7], report_size;	/* For the text that came: follows our CP-ACK */
+};
+extern struct s3_lte_texts *s3_lte_texts;	/* NULL: none are asked for, none read */
 
 /* This session's Reconfiguration SR/CQI, NULL before one came. */
 const struct s3_lte_ded *s3_softsim_ded(void);
@@ -182,6 +205,7 @@ enum s3_lte_srb_reply {
 	S3_LTE_REPLY_UE_CAPABILITY,
 	S3_LTE_REPLY_RECONFIG_COMPLETE,
 	S3_LTE_REPLY_ATTACH_COMPLETE,
+	S3_LTE_REPLY_TEXT,	/* A part of a text message */
 	S3_LTE_REPLY_UDP_DNS,	/* Not SRB: the DNS query on the default bearer (s3_lte_up.c) */
 };
 
@@ -202,7 +226,7 @@ struct s3_lte_srb1_session {
 	struct s3_lte_bearer bearer;
 	/* Reconfigurations' SR and CQI (merged, later wins) */
 	struct s3_lte_ded ded;
-	uint32_t dl_count;	/* Next expected SRB1 DL PDCP COUNT */
+	uint32_t dl_count, srb2_count;	/* Next expected DL PDCP COUNT of SRB1, SRB2 */
 	uint32_t ul_count[2];	/* Next UL PDCP COUNT on SRB1, SRB2 */
 	/* The owner can send on SRB2; else ULInformationTransfer stays on SRB1. */
 	bool srb2_tx;
@@ -213,11 +237,13 @@ struct s3_lte_srb1_session {
 
 /* A new RRC connection: all cleared, UL SRB1 COUNT starts at 1. nas.sn_id, nas.ue_eea/ue_eia, srb2_tx stay. */
 void s3_lte_srb1_session_start(struct s3_lte_srb1_session *s);
+/* The same for a phone that is attached and comes back: the NAS security context and the bearer's address stay. */
+void s3_lte_srb1_session_back(struct s3_lte_srb1_session *s);
 
 /* Answer one received SRB1 PDCP PDU (deciphered in place): DLInformationTransfer (NAS), SecurityModeCommand
  * (K_eNB, then EEA2 both ways), UECapabilityEnquiry, RRCConnectionReconfiguration (DRB, Attach Accept; Attach
  * Complete as the follow-up), RRCConnectionRelease. With AS security every PDU is verified first (-EACCES).
- * Returns the reply length, 0 none, -ENOTSUP or -errno. */
+ * size with S3_LTE_SRB2_PDU: one of SRB2. Returns the reply length, 0 none, -ENOTSUP or -errno. */
 int s3_lte_srb1_answer(struct s3_lte_srb1_session *s, const struct s3_softsim_profile *profile,
 		       struct s3_softsim_sequence *sequence, uint8_t *pdcp, size_t size,
 		       struct s3_lte_srb1_event *ev, struct s3_lte_nas_dl *msg, uint8_t *auth,
@@ -228,12 +254,25 @@ int s3_lte_srb1_answer(struct s3_lte_srb1_session *s, const struct s3_softsim_pr
 int s3_lte_srb1_followup(struct s3_lte_srb1_session *s, struct s3_lte_srb1_event *ev,
 			 uint8_t *out, size_t capacity);
 
+/* The PDCP PDU, for *srb, with a CP message of ours (TS 24.011) in an Uplink NAS Transport. Returns its length or -errno. */
+int s3_lte_srb1_text(struct s3_lte_srb1_session *s, const uint8_t *cp, size_t n, uint8_t *srb, uint8_t *out, size_t capacity);
+
 /* Firmware only: s3_lte_srb1_answer()/followup() with the loaded profile and the RTC-memory session.
  * -ENODATA without a profile. */
 int s3_softsim_answer_srb1(uint8_t *pdcp, size_t size, struct s3_lte_srb1_event *ev,
 			   struct s3_lte_nas_dl *msg, uint8_t *auth, uint8_t *out,
 			   size_t capacity);
 int s3_softsim_srb1_followup(struct s3_lte_srb1_event *ev, uint8_t *out, size_t capacity);
+
+/* Ask for text messages from the next attach on; in NULL: not. */
+void s3_softsim_texts(void (*in)(void *arg, const char *from, const char *text), void (*done)(void *arg, bool ok), void *arg);
+/* A text to go, from any task. 0, -EBUSY: the last one is still on its way, -EINVAL: too long, -ENOTSUP: not asked for. */
+int s3_softsim_text_put(const char *number, const char *text);
+/* The radio task: is one due on this link? Its PDU then (as s3_lte_srb1_text). */
+bool s3_softsim_text_due(void);
+int s3_softsim_text(uint8_t *out, size_t capacity);
+/* The link carries texts. */
+bool s3_softsim_texts_on(void);
 
 /* The default bearer of the last attach, or NULL. */
 const struct s3_lte_bearer *s3_softsim_bearer(void);

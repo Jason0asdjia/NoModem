@@ -34,19 +34,14 @@ void enb_crs_symbol(uint32_t pci, int sf, int l, int port, float *ref, int *kpos
 	const int ns = 2 * sf + (l >= 7 ? 1 : 0);          /* slot in the radio frame */
 	const int lp = l - (l >= 7 ? 7 : 0);               /* symbol within the slot */
 	const uint32_t c_init = 1024u * (7u * (ns + 1) + lp + 1) * (2u * pci + 1) + 2u * pci + 1u;
-	float buf[2 * (MAXPRB - 50 + ENB_NCRS)];
 	srsran_sequence_state_t st;
 	srsran_sequence_state_init(&st, c_init);
-	srsran_sequence_state_gen_f(&st, (float)M_SQRT1_2, buf, (uint32_t)(2 * (MAXPRB - 50 + ENB_NCRS)));
+	srsran_sequence_state_advance(&st, 2 * (MAXPRB - 50));   /* no buffer for them: the cell's tasks have small stacks */
+	srsran_sequence_state_gen_f(&st, (float)M_SQRT1_2, ref, 2 * ENB_NCRS);
 	/* port 0 uses v=0 at symbol l'=0 and v=3 at l'=4; port 1 is the other. shift = (v + pci%6) % 6. */
 	const int v = ((lp == 0) ? 0 : 3) ^ (port ? 3 : 0);
 	const int shift = (v + (int)(pci % 6)) % 6;
-	for (int i = 0; i < ENB_NCRS; i++) {
-		const int mp = i + (MAXPRB - 50);
-		ref[2 * i] = buf[2 * mp];
-		ref[2 * i + 1] = buf[2 * mp + 1];
-		kpos[i] = 6 * i + shift;                    /* used subcarrier 0..594+shift */
-	}
+	for (int i = 0; i < ENB_NCRS; i++) kpos[i] = 6 * i + shift;   /* used subcarrier 0..594+shift */
 }
 
 static int crs_symbol(int l) { const int lp = l - (l >= 7 ? 7 : 0); return lp == 0 || lp == 4; }

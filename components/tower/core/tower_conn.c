@@ -136,7 +136,9 @@ enum tower_conn_event tower_conn_ul(struct tower_conn *c, uint32_t frame, const 
 	if (first) {
 		c->req_size = (uint8_t)n;
 		c->dl_frame = frame;
-		return choose(c, rand16);
+		if (!tower_attach_service(c->link, c->count, c->req, n)) return choose(c, rand16);
+		c->phase = conn_link;
+		return TOWER_CONN_SERVICE;
 	}
 	size_t mlen = n;
 	const uint8_t *m = inner(nas, &mlen);
@@ -183,7 +185,7 @@ int tower_conn_dl(struct tower_conn *c, uint32_t frame, uint8_t *mac)
 			c->moved = frame;
 		c->oldest = oldest;
 		/* An attach that does not go on, a UE that is silent for long or does not answer: the release. */
-		if ((int32_t)(frame - c->ul_frame) >= (up ? TOWER_CONN_IDLE : TOWER_CONN_PROBE) ||
+		if ((int32_t)(frame - c->ul_frame) >= (!up ? TOWER_CONN_PROBE : tower_text_waits(c->net, c->link->who) ? TOWER_CONN_YIELD : TOWER_CONN_IDLE) ||
 		    (int32_t)(frame - c->moved) >= TOWER_CONN_STUCK ||
 		    (late && due && c->probes == TOWER_CONN_POLLS)) tower_attach_release(c->link);
 		n = tower_attach_dl(c->link, mac, up ? TOWER_CONN_BIG : TOWER_CONN_TBS);

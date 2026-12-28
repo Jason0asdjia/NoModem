@@ -81,15 +81,15 @@ struct lte_ue {
 		uint8_t dci[4], nack[4];
 	} nar_votes;
 	/* Kept across attempts. rar: prach_rar_first(). msg4_at: the last Msg4 DCI's subframe + 1. raster: an eNodeB that
-	 * grants once per SR, in one subframe of every frame, and leaves a missed grant unanswered: that grant, its
-	 * subframe, the silent SRs left until it is forgotten (0: none). */
+	 * grants once per SR, in one subframe of every frame, and leaves a missed grant unanswered or ACKs it: that grant,
+	 * its subframe, the silent SRs left until it is forgotten (0: none); turn: where the next search for it begins. */
 	struct {
 		uint8_t at, misses;
 	} rar;
 	uint8_t msg4_at;
 	struct {
 		struct esp_sdr_ul_grant grant;
-		uint8_t subframe, left;
+		uint8_t subframe, left, turn;
 	} raster;
 	/* Per sign-in: new RACHes after the first, and whether the last try ended dead. */
 	struct {
@@ -293,9 +293,9 @@ struct rach_dl_state {
 	bool query_sent;	/* the packet fully sent */
 	/* One code block (TBS <= 6120 bits): a reconfiguration may come in one large TB. */
 	uint8_t tb[768];
-	uint8_t reply[40];
+	uint8_t reply[S3_LTE_SRB_PDU_BYTES];
 	/* The SRB1 reply in setup->tx: all blocks and resends are built from here. */
-	uint8_t sdu[40];
+	uint8_t sdu[S3_LTE_SRB_PDU_BYTES];
 };
 
 /* Knock: a stop runs inside the session (rach_knock_miss); the PRACH/RAR/Msg3 chain nested
@@ -374,6 +374,7 @@ SDR_NOINLINE void rach_dl_session(struct lte_ue *ue, struct rach_setup_uplink *s
 /* The 20 MHz phone (lte_ue_20.c, lte_ue_20_find.c; built with LTE_CELL_20MHZ). ue20_sign_in: one sign-in and its link, the
  * facts for the outcome in ue->facts; khz 0: the cell of ue20_cell(). Returns 0 once the session ran, else -errno. */
 int ue20_sign_in(struct lte_ue *ue, int32_t khz, unsigned pci);
+void ue20_rest(void);	/* called often between two links */
 /* The found cell whose turn it is (kHz), 0: none yet (one look per call). Then how it went: a link, or never one. */
 int32_t ue20_cell(void);
 void ue20_cell_done(bool good, bool never);

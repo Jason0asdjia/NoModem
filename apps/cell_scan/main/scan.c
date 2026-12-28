@@ -28,22 +28,11 @@ enum { burst_n = ESP_SDR_SAMPLES_MAX, bursts = 6, raw_per_cs = CS_DEC, cyc_per_r
 static const uint32_t cyc_ms = 240000U;
 static const double cyc_per_dl = 240.0 / 15.36;	/* cycles per 15.36 MS/s sample (the decoder's grid) */
 static const uint32_t pss_in_sf = 104000U;	/* the PSS's useful part 433.3 us into its subframe (FDD, normal CP) */
+/* TDD, normal CP: the PSS is symbol 2 of subframe 1 (or 6), its useful part 4544 Ts = 147.9 us into that subframe. */
+static const uint32_t pss_in_sf_tdd = 35500U;
 float *scan_work[2];
 static float *g_x0, *g_x1;			/* a burst at 1 MS/s, both phases */
 static const float raster_half_hz = 50000.0f;
-
-/* TDD bands the S3 tunes, first match wins: 38 (2570-2620) lies inside 41 and is named when it fits. A TDD cell
- * at 2625 MHz is band 41, not the FDD band 7 that shares the frequency. */
-static const struct { uint8_t band; uint16_t lo, hi; } tdd_bands[] = {
-	{34, 20100, 20250}, {39, 18800, 19200}, {40, 23000, 24000}, {38, 25700, 26200}, {41, 24960, 26900},
-};
-
-static int scan_band_tdd(int32_t khz)
-{
-	for (size_t i = 0; i < sizeof(tdd_bands) / sizeof(tdd_bands[0]); i++)
-		if (khz >= tdd_bands[i].lo * 100 && khz <= tdd_bands[i].hi * 100) return tdd_bands[i].band;
-	return 0;
-}
 
 int scan_init(float *mem)
 {
@@ -293,10 +282,14 @@ static void read_sib1(struct cell *c, uint64_t frame_start, struct esp_sdr_rx_bu
 }
 
 /* SIB1 of a 15 or 20 MHz cell: lte20's 40 MS/s subframe capture, timed from the MIB's frame (its first capture finds the
- * pipeline offset and the offset left), then its control region and PDSCH. */
-static void read_sib1_20(struct cell *c, uint64_t frame_start, float cfo)
+ * pipeline offset and the offset left), then its control region and PDSCH. TDD: subframe 5's PHICH size (36.211 table
+ * 6.9-1's m_i: 2 in UL/DL configuration 0, 1 in 6, else 0) is in SIB1 itself, so the tries go through m_i 0, 2, 1. */
+static void read_sib1_20(struct cell *c, uint64_t frame_start, float cfo, bool tdd)
 {
-	for (int attempt = 0; attempt < 8 && !c->sib1; attempt++) {
+	static const int8_t tdd_m[3] = {0, 2, 1};
+	for (int attempt = 0; attempt < (tdd ? 9 : 8) && !c->sib1; attempt++) {
+		const int m = tdd_m[attempt % 3];
+		if (tdd && lte20_cell_set_tdd(true, m) != 0) break;
 		/* Fresh each time: lte20 keeps the offset of its first lock, and a wrong one spoiled all the tries. */
 		struct lte20_cell cell = {
 			.ref_cycle = frame_start, .sfn0 = (uint16_t)c->sfn, .cfo_hz = cfo, .synced = true,
@@ -307,15 +300,25 @@ static void read_sib1_20(struct cell *c, uint64_t frame_start, float cfo)
 		struct lte20_control control = {0};
 		uint8_t payload[256];
 		const int len = lte20_rx_block(&cell, sf, 0xffff, payload, sizeof(payload), &control);
-		if (scan_diag)
-			P("diag   SIB1 20 MHz try %d: %d (CFI %d, PCFICH %.2f, SNR %.1f dB)\n", attempt, len, control.cfi,
+		if (scan_diag) {
+			P("diag   SIB1 20 MHz try %d: %d (CFI %d, PCFICH %.2f, SNR %.1f dB)", attempt, len, control.cfi,
 			  control.pcfich_quality, control.snr_db);
+			if (tdd) P(" TDD m_i %d", m);
+			P("\n");
+		}
 		c->sib1 = len > 0 && sib1_cell(payload, len, &c->si) == 0;
+		if (c->sib1 && tdd && scan_diag && c->si.tdd_config >= 0) {
+			static const int8_t m_sf5[7] = {2, 0, 0, 0, 0, 0, 1};
+			P("diag   SIB1: TDD configuration %d (subframe 5 m_i %d%s), special subframes %d\n", c->si.tdd_config,
+			  m_sf5[c->si.tdd_config], m_sf5[c->si.tdd_config] == m ? ", as decoded" : ", decoded with another",
+			  c->si.tdd_ssp);
+		}
 		if (len == -ENOMEM) {
 			c->sib1_no_mem = true;
 			break;
 		}
 	}
+	if (tdd) (void)lte20_cell_set_tdd(false, 1);
 }
 
 /* Diagnostic: decode the MIB in several consecutive frames and print the SFN sequence (does the tower's SFN
@@ -377,16 +380,28 @@ static bool real_cell(const struct cell *c)
 	return false;
 }
 
-/* A new cell found at the tuned point: null its offset (crystal), MIB, then SIB1 (10, 15 or 20 MHz, 2 or 4 ports). */
+/* Subframe 0's start from the PSS: FDD's PSS ends slot 0 of subframe 0 (5); TDD's is symbol 2 of subframe 1 (6).
+ * t_pss counts from the capture's cycle stamp; its samples start rx_bias_cycles later (as in cycle_of_start). */
+static uint64_t frame_start_of(const struct cell *c)
+{
+	const uint64_t pss = c->t_pss + rx_bias_cycles;
+	if (c->layout == CS_TDD_NORMAL) return pss - pss_in_sf_tdd - (uint64_t)(c->sf + 1) * cyc_ms;
+	return pss - pss_in_sf - (uint64_t)c->sf * cyc_ms;
+}
+
+/* A new cell found at the tuned point: null its offset (crystal), MIB, then SIB1 (10, 15 or 20 MHz, 2 or 4 ports).
+ * TDD (normal CP): its PBCH sits where FDD's does (subframe 0, slot 1, symbols 0-3) and subframe 0 is always downlink,
+ * so the MIB needs only the frame timing. SIB1 (subframe 5, always downlink): 15 and 20 MHz cells, with lte20's TDD
+ * rules (PHICH size, DCI 1A, PSS/SSS REs); 10 MHz TDD cells not yet. */
 static void details(struct cell *c)
 {
-	if (c->layout != CS_FDD_NORMAL) return;
+	if (c->layout != CS_FDD_NORMAL && c->layout != CS_TDD_NORMAL) return;
+	const bool tdd = c->layout == CS_TDD_NORMAL;
 	const int32_t ppb_was = esp_sdr_get_freq_corr_ppb(), ppb = ppb_for(ppb_was, c->cfo_hz, c->khz);
 	if (esp_sdr_set_freq_corr_ppb(ppb) != 0) goto out;
 	sdr_sleep_ms(2);
 	esp_sdr_dl_set_pci(c->pci);
-	/* t_pss counts from the capture's cycle stamp; its samples start rx_bias_cycles later (as in cycle_of_start). */
-	uint64_t frame_start = c->t_pss + rx_bias_cycles - pss_in_sf - (uint64_t)c->sf * cyc_ms;
+	uint64_t frame_start = frame_start_of(c);
 	struct esp_sdr_rx_burst b;
 	float cfo = 0;
 	bool precise = false;
@@ -396,12 +411,12 @@ static void details(struct cell *c)
 		c->cfo_hz = (float)(ppb_was - c->ppb) * hz_of(c->khz) * 1e-9f; /* the precise offset at the scan's value */
 		if (c->xtal_ok && esp_sdr_set_freq_corr_ppb(c->ppb) == 0) sdr_sleep_ms(2);
 #if CONFIG_LTE_PHY_ANY_CELL
-		if (c->nprb == 50 && c->ports != 1) {
+		if (c->nprb == 50 && c->ports != 1 && !tdd) {
 			esp_sdr_dl_set_cfo(c->xtal_ok ? 0.0f : cfo);
 			read_sib1(c, frame_start, &b);
 			if (scan_diag && c->sib1) read_sib2_diag(c, frame_start, &b);
 		} else if ((c->nprb == 75 || c->nprb == 100) && c->ports != 1 && !c->sib1_no_mem)
-			read_sib1_20(c, frame_start, c->xtal_ok ? 0.0f : cfo);
+			read_sib1_20(c, frame_start, c->xtal_ok ? 0.0f : cfo, tdd);
 		if (scan_diag) read_sfn_diag(c, frame_start, &b);
 #endif
 	}
@@ -569,15 +584,19 @@ void scan_print(const struct cell *c, int n)
 	const struct cell *const base = c;
 	P("\n   MHz   band  PCI  type  width   ports  signal (dB, relative)  SNR (dB)  details\n");
 	for (int i = 0; i < n; i++, c++) {
-		char details[96] = "";
-		if (c->layout >= CS_TDD_NORMAL) snprintf(details, sizeof(details), "TDD: not supported");
+		char details[160] = ""; /* PLMNs (63), TAC, cell, barred, TDD config */
+		if (c->layout == CS_TDD_EXT) snprintf(details, sizeof(details), "TDD extended CP: not supported");
 		else if (c->layout == CS_FDD_EXT) snprintf(details, sizeof(details), "extended CP: not supported");
 		else if (!c->nprb) snprintf(details, sizeof(details), "no MIB (weak?)");
+		else if (c->layout == CS_TDD_NORMAL && !c->sib1 && c->nprb == 50)
+			snprintf(details, sizeof(details), "TDD: SIB1 of 10 MHz TDD cells not yet");
 		else if (c->sib1) {
-			char p[64];
+			char p[64], tdd[40] = "";
 			plmns(c, p, sizeof(p));
-			snprintf(details, sizeof(details), "PLMN %s TAC %u cell %u%s", p, c->si.tac, c->si.cell_id,
-				 c->si.barred ? " barred" : "");
+			if (c->si.tdd_config >= 0)
+				snprintf(tdd, sizeof(tdd), " TDD config %d/%d", c->si.tdd_config, c->si.tdd_ssp);
+			snprintf(details, sizeof(details), "PLMN %s TAC %u cell %u%s%s", p, c->si.tac, c->si.cell_id,
+				 c->si.barred ? " barred" : "", tdd);
 		} else if (c->nprb != 50 && c->nprb != 75 && c->nprb != 100) {
 			snprintf(details, sizeof(details), "details: 10, 15 and 20 MHz cells only for now");
 		} else if (c->sib1_no_mem) {
@@ -609,6 +628,8 @@ void scan_print(const struct cell *c, int n)
 			       (long)x->ppb);
 		if (x->sib1) P(",\"plmn\":[%s],\"tac\":%u,\"cell_id\":%u,\"barred\":%s", p, x->si.tac, x->si.cell_id,
 			       x->si.barred ? "true" : "false");
+		if (x->sib1 && x->si.tdd_config >= 0)
+			P(",\"tdd_config\":%d,\"tdd_ssp\":%d", x->si.tdd_config, x->si.tdd_ssp);
 		P("}\n");
 	}
 }

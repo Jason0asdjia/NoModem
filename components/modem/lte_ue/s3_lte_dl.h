@@ -263,10 +263,17 @@ enum { S3_LTE_SRB1_PDU_QUEUE_BYTES = 640 };
  * start. */
 struct s3_lte_srb1_rx {
 	struct s3_lte_rlc_am_rx rlc;
+	struct s3_lte_rlc_am_rx rlc2;	/* SRB2's, which carries NAS once there is one: heard if srb2 is set */
+	bool srb2;
 	uint8_t pdus;		/* PDCP PDUs queued */
 	uint16_t queue_used;
 	uint8_t queue[S3_LTE_SRB1_PDU_QUEUE_BYTES];	/* [length:2][PDU] records */
 };
+
+enum { S3_LTE_SRB2_PDU = 0x8000 };	/* Added to a PDU's size: it came on SRB2 */
+
+/* The receiver that owes a STATUS, SRB2's first (else SRB1's). */
+static inline struct s3_lte_rlc_am_rx *s3_lte_srb_polled(struct s3_lte_srb1_rx *rx) { return rx->rlc2.status_needed ? &rx->rlc2 : &rx->rlc; }
 
 /* Oldest queued PDCP PDU (deciphered in place), or NULL. */
 uint8_t *s3_lte_srb1_rx_peek(struct s3_lte_srb1_rx *rx, size_t *size);

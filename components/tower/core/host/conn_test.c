@@ -411,9 +411,10 @@ static void start(const struct tower_net *net, struct tower_sub *who, int ue_ndi
 {
 	static uint8_t pdcp[128];
 	const struct s3_lte_attach_request request = {.imsi = ue.sim.imsi, .plmn_index = 1, .eea_algorithms = 0xa0,
-							.eia_algorithms = 0x20};
+							.eia_algorithms = 0x20, .texts = s3_lte_texts != NULL};
 	const uint32_t frame = air.frame, last = air.last_grant;
 	connect(net);
+	ue.rx.srb2 = request.texts;
 	ue.tx[0].next_sequence = 0;
 	ue.s.srb2_tx = net->cipher;		/* As attach_test.c's two full runs */
 	memset(&air, 0, sizeof(air));
@@ -697,6 +698,68 @@ static void msg3_kinds(void)
 	check(ok, "Msg3: a connection only for a request, a grant only for our C-RNTI, 13 kinds");
 }
 
+/* Text messages over the air model: to a connected phone, from it, and to an idle one that comes back with a Service Request. */
+static bool texted(void) { return !conn.net->post.boxes[0].size && attached(); }
+static void known_phone(void)
+{
+	static struct tower_ue ues[2];
+	static struct nr_box boxes[2] = {{.number = "99910001"}, {.number = "99910002"}};
+	static struct tower_net net;
+	uint8_t page[TOWER_PAGE_BYTES], mac[4];
+	printf("\n--- Text messages, and a known phone comes back\n");
+	net = net_eea2;
+	net.ues = ues, net.post = (struct nr_post){boxes, 2, "15550100", console_text, NULL};
+	s3_lte_texts = &phone_texts;
+	told.n = console.n = 0;
+	start(&net, &sub, -1);
+	bool ok = run(1000, attached) && !tower_text(&net, "99910001", "To a connected phone") && run(1000, texted) && told.n == 1;
+	phone_texts.sent = true, text_ok = -1;
+	uint8_t pdu[S3_LTE_SRB_PDU_BYTES], srb;
+	size_t n = nr_text_write(false, 0, 7, "0", "15550100", "From the phone", phone_texts.cp, sizeof(phone_texts.cp));
+	const int size = s3_lte_srb1_text(&ue.s, phone_texts.cp, n, &srb, pdu, sizeof(pdu));
+	if (size > 0) ue_queue(srb, pdu, (size_t)size);
+	for (unsigned i = 0; i < 100; i++) step();
+	check(ok && text_ok == 1 && console.n == 1 && !strcmp(console.text, "From the phone"), "to the connected phone and from it");
+
+	uint32_t from = air.frame;
+	ues[1].here = ues[1].texts = true;
+	(void)tower_text(&net, "99910002", "For the other phone");
+	ok = run(2 * TOWER_CONN_YIELD, over);
+	printf("    a text for the other phone: the quiet one is released after %u frames\n", air.frame - from);
+	check(ok && tower_page(&net, &(struct tower_sub){.imsi = "001010000000001"}, 1, 0, page) == -1, "one connection at a time: it makes room");
+
+	for (unsigned percent = 0; percent <= 20; percent += 20) {
+		unsigned back = 0, frames = 0;
+		for (unsigned i = 0; i < 20; i++) {
+			const struct s3_lte_nas_sec keys = ue.s.nas;
+			const struct s3_lte_bearer bearer = ue.s.bearer;
+			const uint64_t sqn = sub.sqn;
+			const unsigned had = told.n;
+			(void)tower_text(&net, "99910001", "Wake up");
+			first.size = 4;
+			first.nas[0] = 0xc7, first.nas[1] = (uint8_t)(keys.ksi << 5 | (keys.ul_count & 31U));
+			s3_lte_eia2(keys.k_int, keys.ul_count, 0, 0, first.nas, 16, mac);
+			memcpy(first.nas + 2, mac + 2, 2);
+			start(&net, &sub, -1);
+			first.size = 0;
+			ue.s.nas = keys, ue.s.bearer = bearer;
+			ue.s.nas.ul_count++;
+			air.percent = percent;
+			from = air.frame;
+			ok = run(3000, texted) && told.n == had + 1 && sub.sqn == sqn && air.events >> TOWER_CONN_SERVICE & 1U;
+			frames += ok ? air.frame - from : 0;
+			back += ok;
+			air.percent = 0;
+			tower_attach_release(&t);
+			(void)run(1000, over);
+			if (!ok) break;
+		}
+		printf("    %u %% of the blocks lost: %u of 20 back, with their text after %u frames\n", percent, back, back ? frames / back : 0);
+		check(back == 20 || (percent && back > 9), "back with a Service Request, no new challenge, and the text");
+	}
+	s3_lte_texts = NULL;
+}
+
 static void traffic(void)
 {
 	printf("\n--- The phone's own burst and pings\n");
@@ -811,6 +874,7 @@ int main(void)
 	printf("    alone %u frames, behind bursts of 8 SYNs %u at most\n", alone, slowest);
 	check(slowest <= alone + 40, "the ping waits for the blocks sent before it and one refusal at most");
 
+	known_phone();
 	traffic();
 
 	printf("\n--- Lost blocks\n");

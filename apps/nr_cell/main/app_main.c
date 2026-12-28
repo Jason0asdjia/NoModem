@@ -70,20 +70,10 @@ static void text_in(void *context, unsigned who, const char *to, const char *tex
 #ifdef CONFIG_NR_CELL_TEXTS
 static const char console[] = "15550100";
 static struct nr_box boxes[cards] = {{.number = "99910001"}, {.number = "99910002"}, {.number = "99910003"}};
-/* While the cell runs: a line "t <number> <text>". */
 static void typed(uint8_t ch)
 {
-	static char line[180];
-	static size_t len;
-	if (ch != '\r' && ch != '\n') {
-		if (len < sizeof(line) - 1) line[len++] = (char)ch;
-		return;
-	}
-	line[len] = 0, len = 0;
-	char *const text = line[0] == 't' && line[1] == ' ' ? strchr(line + 2, ' ') : NULL;
-	if (!text) return;
-	*text = 0;
-	P("text: to %s: %d\n", line + 2, nr_core_text(cores, line + 2, console, text + 1));
+	char *to, *const text = nr_post_typed(ch, &to);
+	if (text) P("text: to %s: %d\n", to, nr_core_text(cores, to, console, text));
 }
 /* A text is on its way until its box is empty. */
 static void poll(void)

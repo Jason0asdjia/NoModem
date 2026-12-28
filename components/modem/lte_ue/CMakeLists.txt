@@ -19,7 +19,7 @@ idf_component_register(SRCS ${srcs_20} "lte_ue_api.c" "lte_ue_access.c" "lte_ue_
                        INCLUDE_DIRS "include" "."
                        PRIV_INCLUDE_DIRS "${uicc}/include" "${uicc}/src/softsim" "../../common/lte_phy" "${scan}"
                        REQUIRES lte_phy esp_sdr sdr_os phy10 lte_sec
-                       PRIV_REQUIRES board_xtal lte20) # board_xtal: crystal setting 0 (auto), the scanner's stored value
+                       PRIV_REQUIRES board_xtal lte20 sms) # board_xtal: crystal setting 0 (auto), the scanner's stored value
 
 if(CONFIG_LTE_CELL_20MHZ)
   set_source_files_properties("${scan}/pss.c" "${scan}/sss.c" PROPERTIES COMPILE_OPTIONS "-O2;-ffast-math")

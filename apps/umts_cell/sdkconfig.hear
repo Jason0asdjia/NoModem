@@ -1,0 +1,4 @@
+# Used when UMTS_CELL_PART=hear is in the environment at configure time (CMakeLists.txt).
+CONFIG_UMTS_CELL_HEAR=y
+# The receiver holds core 1 with interrupts off for as long as it hears: the interrupt watchdog watches core 0 only.
+# CONFIG_ESP_INT_WDT_CHECK_CPU1 is not set

@@ -61,7 +61,7 @@ static struct {
 	struct s3_lte_srb1_session s;
 	struct s3_lte_srb1_rx rx, rx2;	/* SRB1, SRB2 */
 	struct s3_lte_srb1_tx tx[2];
-	uint8_t store[2][S3_LTE_SRB_FOLLOWUP_BYTES];
+	uint8_t store[2][S3_LTE_SRB_PDU_BYTES];
 	struct s3_lte_up up;
 	unsigned blocks;		/* UL transport blocks sent */
 	uint8_t reply, cause, auth;	/* The last reply's kind, NAS cause */
@@ -155,7 +155,7 @@ static void ue_hear(const uint8_t *mac, size_t n)
 {
 	struct s3_lte_srb1_rx_result r;
 	uint8_t st[8];
-	if ((mac[0] & 0x1fU) == 2) {
+	if ((mac[0] & 0x1fU) == 2 && !ue.rx.srb2) {
 		ue_hear_srb2(mac, n);
 		return;
 	}
@@ -164,6 +164,13 @@ static void ue_hear(const uint8_t *mac, size_t n)
 	if (ue.rx.rlc.status_needed) {
 		ue.rx.rlc.status_needed = false;
 		ue_status(&ue.tx[0], st, s3_lte_rlc_am_status(&ue.rx.rlc, st, sizeof(st)));
+	}
+	if (ue.rx.rlc2.status_needed) {
+		const int k = s3_lte_rlc_am_status(&ue.rx.rlc2, st, sizeof(st));
+		ue.rx.rlc2.status_needed = false;
+		if (s3_lte_srb1_control(&ue.tx[0], st, (size_t)k)) failures++;
+		ue.tx[0].control_lcid = 2;
+		ue_flush(&ue.tx[0]);
 	}
 	if (ue.up.lcid && ue.up.rx.status_needed) {
 		int k = s3_lte_up_status(&ue.up, st, sizeof(st), 0);
@@ -754,6 +761,135 @@ static void second_attach(void)
 	refused(bad, sizeof(bad), 0, "noise: only the release");
 }
 
+/* Text messages, our phone's code (as with lte_ue_hold's text_in) on one side */
+static struct { char number[21], text[161]; unsigned n; } told, console;
+static int text_ok;
+static void phone_text(void *arg, const char *from, const char *text) { strcpy(told.number, from), strcpy(told.text, text), told.n++; }
+static void phone_done(void *arg, bool ok) { text_ok = ok; }
+static void console_text(void *arg, unsigned who, const char *to, const char *text) { strcpy(console.number, to), strcpy(console.text, text), console.n += 1 + who; }
+static struct s3_lte_texts phone_texts = {.in = phone_text, .done = phone_done};
+
+static int say(const char *to, const char *text)	/* 1: the cell took it, 0: not, -1: no report */
+{
+	uint8_t pdu[S3_LTE_SRB_PDU_BYTES], srb;
+	const size_t n = nr_text_write(false, 0, ++phone_texts.ref, "0", to, text, phone_texts.cp, sizeof(phone_texts.cp));
+	const int k = s3_lte_srb1_text(&ue.s, phone_texts.cp, n, &srb, pdu, sizeof(pdu));
+	phone_texts.size = (uint8_t)n, phone_texts.sent = true, text_ok = -1;
+	if (k > 0) ue_queue(srb, pdu, (size_t)k);
+	pump(20);
+	return text_ok;
+}
+
+/* The phone comes back: a Service Request (TS 24.301 8.2.25) in the SetupComplete of a new connection; bad: with a damaged MAC. */
+static bool service(const struct tower_net *net, const char *run, bool bad)
+{
+	uint8_t nas[4] = {0xc7, (uint8_t)(ue.s.nas.ksi << 5 | (ue.s.nas.ul_count & 31U))}, mac[4], pdu[12] = {0, 0x20};
+	size_t pos = 16 + 7;	/* PDCP; the message up to the NAS message's length, as s3_lte_attach_srb1 */
+	const struct s3_lte_nas_sec keys = ue.s.nas;
+	const struct s3_lte_bearer bearer = ue.s.bearer;
+	s3_lte_eia2(keys.k_int, ue.s.nas.ul_count, 0, 0, nas, 16, mac);
+	nas[2] = mac[2] ^ bad, nas[3] = mac[3];
+	connect(net);
+	ue.s.nas = keys, ue.s.bearer = bearer;	/* the phone kept them */
+	ue.s.nas.ul_count++;
+	ue.rx.srb2 = true;
+	write_bits(pdu, &pos, sizeof(nas), 8);
+	for (unsigned i = 0; i < sizeof(nas); i++) write_bits(pdu, &pos, nas[i], 8);
+	char path[64];
+	snprintf(path, sizeof(path), "attach_%s.txt", run);
+	log_file = fopen(path, "w");
+	uint8_t sent[16] = {0x01, 0xa0, 0};	/* SRB1, AMD PDU 0 with a poll */
+	memcpy(sent + 3, pdu, sizeof(pdu));
+	log_mac(false, sent, 3 + sizeof(pdu));
+	if (!tower_attach_service(&t, 2, nas, sizeof(nas))) return false;
+	pump(100);
+	write_keys(run);
+	return ul_rc == 0 && t.state == TOWER_ATTACH_ACTIVE;
+}
+
+static void texts(const char *run, const char *back, const struct tower_net *base)
+{
+	static struct tower_ue ues[2];
+	static struct nr_box boxes[2];
+	const struct tower_sub subs[2] = {sub, {.imsi = "001010000000002"}};
+	struct tower_net net = *base;
+	uint8_t pdu[40], nas[40], ksi, page[TOWER_PAGE_BYTES], half[7];
+	char longest[161], path[64];
+	printf("\n--- Text messages (%s)\n", run);
+	memset(ues, 0, sizeof(ues)), memset(boxes, 0, sizeof(boxes)), memset(&told, 0, sizeof(told)), memset(&console, 0, sizeof(console));
+	strcpy(boxes[0].number, "99910001"), strcpy(boxes[1].number, "99910002");
+	net.ues = ues, net.post = (struct nr_post){boxes, 2, "15550100", console_text, NULL};
+	for (unsigned i = 0; i < 160; i++) longest[i] = (char)('A' + i % 26);
+	longest[160] = 0;
+	s3_lte_texts = &phone_texts;
+	const struct s3_lte_attach_request r = {.imsi = sub.imsi, .transaction = 0, .plmn_index = 1, .eea_algorithms = 0xa0, .eia_algorithms = 0x20, .pdn_pco = true, .texts = true};
+	const int k = s3_lte_attach_srb1(&r, pdu, sizeof(pdu)), n = tower_rrc_setup_complete_nas(pdu + 1, (size_t)k - 5, nas, sizeof(nas));
+	connect(&net);
+	ue.rx.srb2 = true;
+	const bool known = n > 0 && tower_attach_initial(&t, &sub, 1, 0, nas, (size_t)n, &ksi) == 0 && challenge(&sub, ksi) == 0;
+	snprintf(path, sizeof(path), "attach_%s.txt", run);
+	log_file = fopen(path, "w");
+	log_mac(false, nas, 0);
+	check(known && tower_attach_begin(&t, nas, (size_t)n, &av) == 0 && (pump(100), t.state == TOWER_ATTACH_ACTIVE) && ul_rc == 0 &&
+	      (ue.s.bearer.flags & S3_LTE_BEARER_TEXTS) && ues[0].here && ues[0].texts && t.sms_only, "attached, combined, for SMS only");
+	write_keys(run);
+	check(tower_text(&net, "+99910001", longest) == 0 && tower_text(&net, "99910001", "x") == -EBUSY && tower_text(&net, "123", "x") == -ENOENT &&
+	      (pump(20), told.n == 1) && !strcmp(told.text, longest) && !strcmp(told.number, "15550100") && !boxes[0].size && ul_rc == 0,
+	      "160 letters to the connected phone: there, and reported");
+	check(say("+15550100", longest) == 1 && console.n == 1 && !strcmp(console.text, longest), "160 letters from the phone to the console: the same");
+	check(say("15550199", "to the world") == 0 && console.n == 1, "to a number that is neither a card nor the console: refused");
+	check(say("99910002", "Hello neighbour") == 1 && boxes[1].size && say("99910002", "again") == 0, "to another card: waits in its box; a second one: later");
+	check(!tower_text_waits(&net, 0) && (ues[1].here = ues[1].texts = true) && tower_text_waits(&net, 0) && !tower_text_waits(&net, 1),
+	      "it is worth a page once that phone is known, too");
+	drop = 5;	/* a lost block of the text, and of its copy */
+	(void)tower_text(&net, "99910001", longest);
+	for (unsigned i = 0; i < 6; i++) pump(20), (void)tower_attach_retry(&t);
+	check(told.n == 2 && !boxes[0].size, "lost blocks: the RLC repairs them, the text comes once");
+	close_log();
+
+	tower_attach_release(&t), pump(5);
+	check(t.state == TOWER_ATTACH_RELEASED && tower_page(&net, subs, 1, 0, page) == -1 && !tower_text(&net, "99910001", "Wake up"), "idle: no page without a reason");
+	unsigned pages = 0, frame = 0;
+	for (unsigned f = 0; f < 32 * 20; f++) if (tower_page(&net, subs, 1, f, page) == 0) pages++, frame = f;
+	(void)tower_text(&net, "99910001", "again");
+	for (unsigned f = 0; f < 32; f++) if (tower_page(&net, subs, 1, f, page) == 0) pages++;
+	ues[0].pages = TOWER_PAGES;
+	check(pages == TOWER_PAGES + 1 && frame % 32 == (1010000000001ULL % 1024) % 32, "paged in its frame of each 32, ten times, then only when asked again");
+	snprintf(path, sizeof(path), "%s_page.txt", run);
+	FILE *f = fopen(path, "w");
+	fprintf(f, "0000");
+	for (unsigned i = 0; i < sizeof(page); i++) fprintf(f, " %02x", page[i]);
+	fprintf(f, "\n"), fclose(f);
+	memcpy(half, "\x40\0\x1c\0\0\0\x10", 7);	/* MME code 1, M-TMSI c0000001, by hand */
+	check(!memcmp(page, half, 7), "the page's bits");
+
+	const uint64_t sqn = sub.sqn;
+	check(!service(&net, "tmp", true), "a Service Request with a wrong MAC: not by these keys");
+	ue.s.nas.ul_count--;
+	close_log();
+	check(service(&net, back, false) && sub.sqn == sqn && told.n == 3 && !strcmp(told.text, "Wake up") && !boxes[0].size && !ues[0].pages,
+	      "with the right one: back without a challenge, and it gets the text");
+	check(s3_lte_up_start(&ue.up, &ue.s.bearer, &ue.s.as) == 0, "UE user plane starts");
+	s3_lte_up_set_sink(sink, NULL);
+	uint8_t ip[256];
+	const size_t size = make_ping(ip, net.ue_ip, net.ip, 56);
+	ue_ip(ip, size);
+	check(heard_size == size && say("15550100", "I am back") == 1 && console.n == 2, "ping and text work there");
+	const uint8_t old[4] = {0xc7, (uint8_t)(ue.s.nas.ksi << 5)};
+	check(!tower_attach_service(&t, 2, old, 4) && !tower_attach_service(&t, 2, old, 3), "an old one: refused");
+	close_log();
+	tower_attach_release(&t), pump(5);
+	check(service(&net, "tmp", false), "and a second time");
+	uint8_t leave[sizeof(detach_request)];
+	memcpy(leave, detach_request, sizeof(leave));
+	leave[2] = 0x19;	/* switched off */
+	ue_nas(leave, sizeof(leave));
+	close_log();
+	check(!ues[0].here && !service(&net, "tmp", false), "after a detach: no more");
+	close_log();
+	s3_lte_texts = NULL;
+}
+
 /* Two phones with their own cards: one link and one UE each, used in turn. */
 static struct party { struct tower_link t; __typeof__(ue) ue; } party[2];
 static unsigned now;
@@ -1110,6 +1246,8 @@ int main(int argc, char **argv)
 	bad_data();
 	second_attach();
 	modem();
+	texts("texts", "back", &net_eea0);
+	texts("texts2", "back2", &net_eea2);
 	two_phones();
 	negative();
 	losses();

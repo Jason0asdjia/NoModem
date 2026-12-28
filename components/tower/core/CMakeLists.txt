@@ -16,7 +16,7 @@ idf_component_register(SRCS "tower_core.c" "tower_dl.c" "tower_attach.c" "tower_
                             "${uicc}/src/softsim/milenage/milenage.c"
                        INCLUDE_DIRS "." "${ue}"
                        PRIV_INCLUDE_DIRS "${uicc}/include" "${uicc}/src/softsim"
-                       REQUIRES lte_sec)
+                       REQUIRES lte_sec sms)
 
 # The ported Milenage/AES code casts between pointer types.
 target_compile_options(${COMPONENT_LIB} PRIVATE -fno-strict-aliasing)

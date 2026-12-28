@@ -1,0 +1,4 @@
+# Used when UMTS_CELL_PART is not in the environment at configure time (CMakeLists.txt): one board alone has no kilobyte of fast RAM to spare.
+# The flash driver of the chip's ROM, and the heap's functions in the flash (neither is used while the radio runs):
+CONFIG_SPI_FLASH_ROM_IMPL=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y

@@ -18,7 +18,8 @@ enum op {
 	VZIP32, VSUBS16, XORQ, ORQ, VST128XP,
 	ZEROACCX, VMULASACCX, SRSACCX, MULL, CLAMPS, S8I,
 	L16UI, SRLI, VCMPEQ16, CMUL16, CMULLD, CMULST, VMULLD, VSUBSST, VLDL64, VLDH64, VUNZIP32,
-	J, ADDMI, BBCI, BNEI, R2BF, R2BFST, FCMULLD, FCMULST, WURWIDTH, BITREV, STXQ32, SSR, VMAXLD
+	J, ADDMI, BBCI, BNEI, R2BF, R2BFST, FCMULLD, FCMULST, WURWIDTH, BITREV, STXQ32, SSR, VMAXLD,
+	SRC, VADDS8, VMULU16, SRCQ, WURSARB, L8UI, VCMPGT16, VADDSST, VSUBSLD, VMULASACCXLD, VLDBC16	/* 3G: gen_dl20.py, gen_k9.py */
 };
 
 static const struct { const char *m; enum op op; } mn[] = {
@@ -43,6 +44,8 @@ static const struct { const char *m; enum op op; } mn[] = {
 	{"j", J}, {"addmi", ADDMI}, {"bbci", BBCI}, {"bnei", BNEI}, {"ee.fft.r2bf.s16", R2BF}, {"ee.fft.r2bf.s16.st.incp", R2BFST},
 	{"ee.fft.cmul.s16.ld.xp", FCMULLD}, {"ee.fft.cmul.s16.st.xp", FCMULST},
 	{"wur.fft_bit_width", WURWIDTH}, {"ee.bitrev", BITREV}, {"ee.stxq.32", STXQ32}, {"ssr", SSR}, {"nop", NOPS}, {"ee.vmax.s16.ld.incp", VMAXLD},
+	{"src", SRC}, {"ee.vadds.s8", VADDS8}, {"ee.vmul.u16", VMULU16}, {"ee.src.q", SRCQ}, {"wur.sar_byte", WURSARB}, {"l8ui", L8UI}, {"ee.vcmp.gt.s16", VCMPGT16},
+	{"ee.vadds.s16.st.incp", VADDSST}, {"ee.vsubs.s16.ld.incp", VSUBSLD}, {"ee.vmulas.s16.accx.ld.ip", VMULASACCXLD}, {"ee.vldbc.16", VLDBC16},
 };
 
 struct insn {
@@ -56,7 +59,7 @@ struct insn {
 
 static struct insn *prog;
 static int nprog;
-static struct { char name[64]; int at; } lab_tab[256];
+static struct { char name[64]; int at; } lab_tab[512];
 static int nlab_tab;
 
 static int find_label(const char *s)
@@ -90,7 +93,7 @@ int pie_emu_load(const char *path)
 			if (*q != '\n') *q = ' ';
 		p = e + 2;
 	}
-	prog = calloc(4096, sizeof(*prog));
+	prog = calloc(8192, sizeof(*prog));
 	int line = 0;
 	for (char *s = strtok(buf, "\n"); s; s = strtok(NULL, "\n")) {
 		line++;
@@ -404,6 +407,46 @@ void pie_emu_call(const char *name, uint32_t arg)
 			ar[v[1]] += 16;
 			break;
 		case SSR: sar = ar[v[0]] & 31U; break;
+		case SRC: ar[v[0]] = (uint32_t)((((uint64_t)ar[v[1]] << 32) | ar[v[2]]) >> (sar & 31U)); break;
+		case L8UI: ar[v[0]] = *(uint8_t *)mem(ar[v[1]] + (uint32_t)v[2]); break;
+		case WURSARB: sar_byte = ar[v[0]] & 15U; break;
+		case VADDS8:
+			for (int i = 0; i < 16; i++) {
+				const int x = (int8_t)q[v[1]].b[i] + (int8_t)q[v[2]].b[i];
+				q[v[0]].b[i] = (uint8_t)(x > 127 ? 127 : x < -128 ? -128 : x);
+			}
+			break;
+		case VMULU16:
+			for (int i = 0; i < 8; i++) set16(&q[v[0]], i, (int16_t)(uint16_t)(((uint32_t)(uint16_t)lane16(&q[v[1]], i) * (uint16_t)lane16(&q[v[2]], i)) >> (sar & 31U)));
+			break;
+		case SRCQ: {
+			uint8_t cat[32];
+			memcpy(cat, q[v[1]].b, 16), memcpy(cat + 16, q[v[2]].b, 16);
+			memcpy(q[v[0]].b, cat + sar_byte, 16);
+			break;
+		}
+		case VCMPGT16:
+			for (int i = 0; i < 8; i++) set16(&q[v[0]], i, lane16(&q[v[1]], i) > lane16(&q[v[2]], i) ? -1 : 0);
+			break;
+		case VLDBC16:
+			for (int i = 0; i < 8; i++) memcpy(q[v[0]].b + 2 * i, mem(ar[v[1]] & ~1U), 2);
+			break;
+		case VMULASACCXLD:	/* q loaded, address, step, x, y */
+			for (int i = 0; i < 8; i++) accx += (int64_t)lane16(&q[v[3]], i) * lane16(&q[v[4]], i);
+			accx = sat40(accx);
+			load128(&q[v[0]], ar[v[1]]);
+			ar[v[1]] += (uint32_t)v[2];
+			break;
+		case VADDSST:	/* q stored, address, a = x + y */
+			memcpy(mem(ar[v[1]] & ~15U), q[v[0]].b, 16);
+			for (int i = 0; i < 8; i++) set16(&q[v[2]], i, sat16(lane16(&q[v[3]], i) + lane16(&q[v[4]], i)));
+			ar[v[1]] += 16;
+			break;
+		case VSUBSLD:	/* q loaded, address, a = x - y */
+			for (int i = 0; i < 8; i++) set16(&q[v[2]], i, sat16(lane16(&q[v[3]], i) - lane16(&q[v[4]], i)));
+			load128(&q[v[0]], ar[v[1]]);
+			ar[v[1]] += 16;
+			break;
 		case J: next = in->target; break;
 		case ADDMI: ar[v[0]] = ar[v[1]] + (uint32_t)v[2]; break;
 		case BBCI: if (!(ar[v[0]] >> v[1] & 1U)) next = in->target; break;

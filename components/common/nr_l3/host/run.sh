@@ -6,7 +6,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../../../.." && pwd); l3=$here/..; core=$repo/components/tower/core; ue=$repo/components/modem/lte_ue
 sec=$repo/components/common/lte_sec; uicc=$repo/third_party/onomondo-uicc; ss=$uicc/src/softsim; out=${OUT:-$here/build}; mkdir -p "$out"; cd "$out"
 flags="-O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-pointer-sign -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all -D_GNU_SOURCE
- -DCONFIG_USE_SYSTEM_HEAP -I$l3/include -I$sec/include -I$repo/components/common/lte_phy -I$repo/components/common/nr/include -I$ue -I$core -I$uicc/include -I$ss"
+ -DCONFIG_USE_SYSTEM_HEAP -I$l3/include -I$repo/components/common/sms/include -I$sec/include -I$repo/components/common/lte_phy -I$repo/components/common/nr/include -I$ue -I$core -I$uicc/include -I$ss"
 aes="$ss/crypto/aes-internal.c $ss/crypto/aes-internal-enc.c"; crypt="$l3/nr_sec.c $sec/s3_lte_sec.c $aes"; small="-DNR_SDU_BYTES=288 -DNR_RX_BYTES=1024 -DNR_TX_BYTES=1024"
 rc=0; step() { echo; echo "=== $1"; shift; "$@" || { echo "FAILED"; rc=1; }; }
 # shellcheck disable=SC2086
@@ -16,7 +16,7 @@ cc $flags "$here/rrc_test.c" "$l3/nr_rrc.c" -o rrc_test
 cc $flags "$here/link_test.c" "$l3/nr_link.c" "$l3/nr_rrc.c" $crypt -o link_test
 cc $flags $small "$here/link_test.c" "$l3/nr_link.c" "$l3/nr_rrc.c" $crypt -o link_test_small
 cc $flags -DNR_SDU_BYTES=288 -DNR_RX_BYTES=1152 -DNR_TX_BYTES=1024 "$here/link_test.c" "$l3/nr_link.c" "$l3/nr_rrc.c" $crypt -o link_test_two
-all="$here/cell_test.c $l3/nr_call.c $l3/nr_ue.c $l3/nr_core.c $l3/nr_nas.c $l3/nr_rrc.c $l3/nr_link.c $crypt $core/tower_attach.c $core/tower_core.c $core/tower_dl.c $ue/s3_softsim.c $ue/s3_lte_dl.c
+all="$here/cell_test.c $l3/nr_call.c $l3/nr_ue.c $l3/nr_core.c $l3/nr_nas.c $repo/components/common/sms/sms.c $l3/nr_rrc.c $l3/nr_link.c $crypt $core/tower_attach.c $core/tower_core.c $core/tower_dl.c $ue/s3_softsim.c $ue/s3_lte_dl.c
  $uicc/utils/ss_profile.c $ss/milenage/milenage.c $ss/milenage/milenage_usim.c"
 cc $flags -DNR_SDU_BYTES=288 -DNR_RX_BYTES=1152 -DNR_TX_BYTES=1024 $all -o cell_test
 host="-DTOWER_HOST=1 -DS3_LTE_RLC_SDU_BYTES=876 -DS3_LTE_RLC_HOLD_BYTES=192 -DNR_SDU_BYTES=912 -DNR_TX_BYTES=1456"	# as in the 5G cell's lab build

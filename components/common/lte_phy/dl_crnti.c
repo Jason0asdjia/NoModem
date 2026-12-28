@@ -16,7 +16,7 @@ enum {
 };
 _Static_assert((int)crnti_1a_bits == (int)dci_bits, "1A shares the existing 43-bit PDCCH path");
 _Static_assert(crnti_2_payload == 43, "DCI 2 size for 50 PRB and 2 ports");
-_Static_assert(NFFT * sizeof(cplxf) + 2 * 3 * crnti_2_bits * sizeof(uint64_t) <= crnti_store_offset,
+_Static_assert(NFFT * sizeof(cplxf) + 2 * VIT_TRACE(crnti_2_bits) * sizeof(uint64_t) <= crnti_store_offset,
 	       "workspace prefix");
 
 /* Inverse of the second (0x4f) and first (0x6d) generator modulo x^59 + 1, in the
@@ -689,7 +689,7 @@ int esp_sdr_dl_crnti_decode(const uint32_t *words, int count, int start, unsigne
 	*search = (struct crnti_search){
 		.soft = soft, .rnti = rnti,
 		.trace = {(uint64_t *)(ws + NFFT * sizeof(cplxf)),
-			  (uint64_t *)(ws + NFFT * sizeof(cplxf)) + 3 * crnti_2_bits},
+			  (uint64_t *)(ws + NFFT * sizeof(cplxf)) + VIT_TRACE(crnti_2_bits)},
 	};
 	pdcch_rate_map(search->map1a);
 	crnti_rate_map(search->map2, crnti_2_bits);

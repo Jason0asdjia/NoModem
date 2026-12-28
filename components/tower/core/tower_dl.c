@@ -15,10 +15,11 @@ static void put_bits(uint8_t *b, size_t *pos, unsigned v, int n)
 int tower_rrc_dl_information_transfer(uint8_t transaction, const uint8_t *nas, size_t size,
 				      uint8_t *out, size_t cap)
 {
-	if (!nas || !out || size == 0 || size > 127 || transaction > 3) return -EINVAL;
+	if (!nas || !out || size == 0 || size > 255 || transaction > 3) return -EINVAL;
 	/* DL-DCCH-Message: c1, dlInformationTransfer, dlInformationTransfer-r8, dedicatedInfoNAS. The
-	 * NAS octets are bit-packed from bit 21 (UPER, unaligned). Mirror of s3_lte_rrc_dl_dcch(). */
-	size_t need = (21 + size * 8 + 7) / 8;
+	 * NAS octets are bit-packed (UPER, unaligned). Mirror of s3_lte_rrc_dl_dcch(). */
+	const int wide = size > 127 ? 16 : 8;	/* its length in one octet or two */
+	size_t need = (13U + (unsigned)wide + size * 8 + 7) / 8;
 	if (cap < need) return -ENOSPC;
 	memset(out, 0, need);
 	size_t pos = 0;
@@ -29,7 +30,7 @@ int tower_rrc_dl_information_transfer(uint8_t transaction, const uint8_t *nas, s
 	put_bits(out, &pos, 0, 2);		/* dlInformationTransfer-r8 */
 	put_bits(out, &pos, 0, 1);		/* nonCriticalExtension absent */
 	put_bits(out, &pos, 0, 2);		/* dedicatedInfoType: dedicatedInfoNAS */
-	put_bits(out, &pos, (unsigned)size, 8);	/* OCTET STRING length (< 128) */
+	put_bits(out, &pos, (unsigned)size | (wide == 16 ? 0x8000U : 0), wide);	/* OCTET STRING length */
 	for (size_t i = 0; i < size; i++) put_bits(out, &pos, nas[i], 8);
 	return (int)need;
 }

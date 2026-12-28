@@ -224,7 +224,14 @@ static bool rrc_physical_setup(struct rrc_bits *in, struct esp_sdr_rrc_setup_sr 
 static int rrc_setup(const struct dl_ccch_sdu *ccch, struct esp_sdr_rrc_setup_sr *sr)
 {
   struct rrc_bits in = {.bytes = ccch->bytes, .bits = ccch->size * 8};
-  if (rrc_read(&in, 3) != 3) return in.truncated ? -EBADMSG : -ENOTSUP;
+  const unsigned message = rrc_read(&in, 3);
+  if (message == 2) { /* RRCConnectionReject: r8, waitTime */
+    if (rrc_read(&in, 3)) return -ENOTSUP;
+    rrc_read(&in, 1);
+    sr->wait_s = (uint8_t)(1U + rrc_read(&in, 4));
+    return in.truncated ? -EBADMSG : -ECONNREFUSED;
+  }
+  if (message != 3) return in.truncated ? -EBADMSG : -ENOTSUP;
   sr->transaction = rrc_read(&in, 2);
   if (rrc_read(&in, 6)) return -ENOTSUP; /* Release 8 and no sequence extensions. */
   unsigned fields = rrc_read(&in, 6);

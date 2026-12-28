@@ -35,11 +35,14 @@ enum {
 	reuse_looks = 3,                       /* more looks with one staged frame, 10 ms apart */
 	open_wait_sf = 40,
 	harq_sf = 48, /* the eNB asks for a block at most five times, 8 ms apart */
-	poll_ms = 200, poll_max = 24, /* unconfirmed bearer data: a poll this often; so many without a word from the cell end the link */
+	poll_ms = 200, stuck_ms = 3000, /* unconfirmed bearer data: a poll this often; so long without a step on (lab: 9 of 10 in 1.5 s, all in 2.3), or with a
+			* packet down half here, ends the link */
 	there_sf = 2000, /* no two looks in a row with a good PCFICH (scrambled by the cell's number) this long: our cell is not heard */
 	knock_max = 8, /* knocks in a row without a DCI for us: then a new sign-in; when: s3_lte_knock_due (as at 10 MHz) */
 	gone_max = 3,  /* Msg3s in a row that a cell in reach (RARs read) leaves unanswered: it has let us go, the release was missed */
+	access_max = 4,
 	sign_in_ms = 10000, /* from the Msg4 to the bearer at most */
+	back_ms = 5000,     /* ... after a Service Request (T3417, 24.301 table 10.2.1) */
 	mac_max = 80,
 	rapid = 10, /* our preamble: the one PRACH waveform in flash */
 	/* While a packet's answer is due, captures walk our last PUSCH + 4, 5, 6 (mod 8), where the eNB mostly puts its
@@ -72,7 +75,7 @@ static struct {
 	uint8_t pdcp[40];
 	/* SRB1 RLC: the last two replies' PDUs for the eNB's NACKs and our polls. */
 	struct s3_lte_rlc_retx s1retx;
-	uint8_t s1prev[40];
+	uint8_t s1prev[S3_LTE_SRB_PDU_BYTES];
 	uint8_t pred_nprb, pred_mcs;
 	uint8_t turn;
 	uint8_t again; /* bit p: the last grant of process p asked for its block again (same NDI) */
@@ -85,6 +88,8 @@ static struct {
 	uint16_t dl_ndi_ms[8]; /* ms of the last stored NDI, to bound the copy-skip */
 	bool follow, released, up, over; /* up: the hold knows the address; over: the bearer has no use for us (no IPv4 or DNS server) */
 	uint8_t stage;
+	uint64_t begun;         /* when this sign-in began, and the ms from there to each stage, for the line at its end */
+	uint16_t step[st_count];
 	struct s3_lte_ta ta_cmd; /* timing advance commands; no deadline; seen_at 1: none, and ref is no early first copy */
 	bool ta_grid;     /* ta_cmd.ref is known to be in step with copies 1 to 4 (ta_seen) */
 	uint8_t home;     /* the subframe (mod 8) of the eNB's grants outside a burst; + 8 once seen, a guess before */
@@ -97,16 +102,14 @@ static struct {
 	uint8_t failed, gone; /* knocks since our last DCI, and those of them with a RAR */
 	uint8_t noseed;  /* SRs in a row without a DCI 0 for us after them (the 10 MHz noseed_run) */
 	/* SRB2: the eNB repeats a NAS message after the Attach Complete with a poll every 8 ms until an RLC STATUS ACKs
-	 * it; only that STATUS goes back. srb2_next: the SN after the highest heard. */
+	 * it; only that STATUS goes back there. */
 	struct s3_lte_srb1_tx srb2;
-	uint16_t srb2_next;
-	bool srb2_heard, srb2_poll;
 	uint32_t dl_aim;   /* a subframe to capture: a copy of a block whose DCI a control look saw */
 	uint32_t order_at; /* a PDCCH order for us seen (the eNB lost our timing) */
 	uint8_t dl_turns, w_phase;
-	uint32_t poll_sf;  /* the last poll, and the polls since the cell last confirmed bearer data */
+	uint32_t poll_sf, open_sf; /* the last poll; when the cell last confirmed bearer data, or had it all */
+	uint32_t part_sf, part;    /* a packet down half here: since when it stands at this SN and byte */
 	uint16_t poll_acked;
-	uint8_t polls;
 	bool status_last;  /* the bearer's last block was a STATUS: waiting data goes before the next one */
 	uint16_t q_end;    /* the packet fully sent (ms): the reply watch runs from here */
 	bool idle;         /* it is answered, and nothing coming down is unfinished */
@@ -240,7 +243,9 @@ static void reach(enum stage s)
 						[st_msg4] = LTE_NOTE_MSG4};
 
 	lte_note(lte_ue_get(), note[s]);
-	if (a.stage < s) a.stage = (uint8_t)s;
+	if (a.stage >= s) return;
+	a.stage = (uint8_t)s;
+	a.step[s] = (uint16_t)((sdr_cycles64() - a.begun) / (1000U * cycles_per_us));
 }
 
 static unsigned pending(const struct s3_lte_srb1_tx *tx)
@@ -615,16 +620,18 @@ static void answer(struct rach_dl_state *dl, uint32_t sf)
 	size_t size = 0;
 	int n = 0;
 
-	if (a.cur == &a.srb2 || a.tx.submitted < a.tx.length) return;
-	if (a.follow) {
+	/* The Release, SRB1's one RRC message of two octets, is read though our last answer still waits: nobody grants it any more. */
+	uint8_t *pdu = s3_lte_srb1_rx_peek(&dl->rx, &size);
+	const bool release = pdu != NULL && size == 1U + 2U + 4U;
+
+	if (!release && (a.cur == &a.srb2 || a.tx.submitted < a.tx.length)) return;
+	if (a.follow && !release) {
 		if (open_blocks(&a.tx) && sf < a.open_until) return;
 		n = s3_softsim_srb1_followup(&ev, dl->reply, sizeof(dl->reply));
 		a.follow = false;
 	} else {
-		uint8_t *pdu = s3_lte_srb1_rx_peek(&dl->rx, &size);
-
-		if (pdu == NULL) return;
-		n = s3_softsim_answer_srb1(pdu, size, &ev, &msg, &auth, dl->reply, sizeof(dl->reply));
+		if (pdu == NULL) n = s3_softsim_text(dl->reply, sizeof(dl->reply)); /* a text of ours, if one is due */
+		else n = s3_softsim_answer_srb1(pdu, size, &ev, &msg, &auth, dl->reply, sizeof(dl->reply));
 		s3_lte_srb1_rx_pop(&dl->rx);
 		a.follow = n > 0 && ev.followup != S3_LTE_REPLY_NONE;
 		a.released |= ev.rrc == S3_LTE_RRC_DL_CONNECTION_RELEASE;
@@ -659,12 +666,6 @@ static bool dl_mac(struct rach_dl_state *dl, uint32_t sf, int length)
 		const struct s3_lte_dl_sdu *sdu = &mac.sdu[i];
 
 		if (sdu->lcid > 2U && sdu->lcid <= 10U) data_bytes += sdu->size; /* a DRB */
-		if (sdu->lcid != 2U || sdu->size < 2U || !(sdu->bytes[0] & 0x80U)) continue; /* an AMD PDU on SRB2 */
-		const uint16_t sn = (uint16_t)((sdu->bytes[0] & 3U) << 8 | sdu->bytes[1]);
-
-		if (!a.srb2_heard || ((sn + 1U - a.srb2_next) & 1023U) < 512U) a.srb2_next = (sn + 1U) & 1023U;
-		a.srb2_heard = true;
-		a.srb2_poll |= (sdu->bytes[0] & 0x20U) != 0U;
 	}
 	if (answered == 1) reach(st_reply);
 	return r.ta >= 0;
@@ -853,11 +854,10 @@ static void status(struct rach_dl_state *dl, uint32_t sf)
 
 		if (n > 0 && s3_lte_srb1_control(&a.tx, pdu, (size_t)n) == 0) dl->rx.rlc.status_needed = false;
 	}
-	if (a.srb2_poll && !a.srb2.control_pending) {
-		const struct s3_lte_rlc_status ack = {.ack_sn = a.srb2_next};
-		const int n = s3_lte_rlc_status_encode(&ack, pdu, sizeof(pdu));
+	if (dl->rx.rlc2.status_needed && !a.srb2.control_pending) {
+		const int n = s3_lte_rlc_am_status(&dl->rx.rlc2, pdu, sizeof(pdu));
 
-		if (n > 0 && s3_lte_srb1_control(&a.srb2, pdu, (size_t)n) == 0) a.srb2_poll = false;
+		if (n > 0 && s3_lte_srb1_control(&a.srb2, pdu, (size_t)n) == 0) dl->rx.rlc2.status_needed = false;
 	}
 	/* The bearer's STATUS while its transmitter is on. */
 	struct s3_lte_srb1_tx *drb = &s3_softsim_udp()->tx;
@@ -895,14 +895,19 @@ static void reply_watch(uint32_t sf)
 		if (a.stage < st_reply) a.dl_turns = dl_turns_query;
 		s3_lte_up_watch(up, ms);
 	}
+	/* The bearer is lost at the cell (its maxRetxThreshold, 36.322 5.2.1): only a new connection brings it back. */
+	if (up->acked_sn != a.poll_acked || up->acked_sn == drb->next_sequence) a.open_sf = sf;
+	else if (sf > a.open_sf + stuck_ms) up->holes++;
+	const uint32_t part = up->rx.seg_so != 0U || up->rx.sdu_open ? 1U + (up->rx.vr_r << 16 | up->rx.seg_so) : 0U;
+
+	if (part == 0U || part != a.part) a.part = part, a.part_sf = sf;
+	else if (sf > a.part_sf + stuck_ms) up->holes++;
 	/* Its poll here, its early NACK in status(), its resends below. */
 	if (up->acked_sn != a.poll_acked || drb->submitted < drb->length) {
 		a.poll_acked = up->acked_sn;
-		a.polls = 0;
 		a.poll_sf = sf;
 	} else if (sf > a.poll_sf + poll_ms && s3_lte_up_poll_again(up) == 0) {
 		a.poll_sf = sf;
-		if (++a.polls >= poll_max) up->holes++; /* maxRetxThreshold: the bearer is lost (36.322 5.2.1) */
 	}
 	if (drb->retx != NULL && (drb->retx->queued != 0U) != drb->retx->armed) {
 		s3_lte_srb1_resend_arm(drb, drb->retx->queued != 0U);
@@ -1006,7 +1011,7 @@ static void session(struct rach_dl_state *dl)
 		if (a.heard + live_sf > sf) a.failed = a.gone = 0;
 		if (a.over || !s3_softsim_hold_keep()) break;
 		if (a.up ? s3_softsim_udp()->holes || a.failed >= knock_max || a.gone >= gone_max :
-			 ms_of(sf) >= sign_in_ms) break;
+			 ms_of(sf) >= (s3_softsim_back() ? back_ms : sign_in_ms)) break;
 		answer(dl, sf);
 		if (a.released) break; /* the keys are gone: nothing more on this link */
 		link_start(sf);
@@ -1024,8 +1029,10 @@ static void session(struct rach_dl_state *dl)
 
 		/* Knock on a PDCCH order, or after two SRs without a DCI 0 or a long silence, and a listen with no DCI for us. */
 		const bool order = a.order_at > a.heard, silent = sf > a.heard + (a.up ? silent_sf : silent_sf / 4U);
+		/* The cell's timing advance timer has run out: it hears no request any more (36.321 5.2, 5.4.4). */
+		const bool lapsed = a.up && owed(a.cur) > 0U && a.ta_cmd.ref != 0U && sf > MAX(a.ta_cmd.fired_at, a.ta_cmd.ref) + S3_LTE_TA_TIMER;
 		const bool due = (a.stage >= st_complete || silent) && a.failed < knock_max && sf > a.last_sr + sr_answer_sf &&
-				 s3_lte_knock_due(0, true, order || silent ? 2U : a.noseed, ms_of(sf), a.up ? S3_LTE_HOLD_END_MS : sign_in_ms);
+				 s3_lte_knock_due(0, true, order || silent || lapsed ? 2U : a.noseed, ms_of(sf), a.up ? S3_LTE_HOLD_END_MS : sign_in_ms);
 
 		/* A link, but for its first packet and that one's watch: all phases count, and a copy once seen goes first. */
 		const bool going = a.up && (a.stage != st_message || s3_softsim_udp()->query != 0U ||
@@ -1036,7 +1043,7 @@ static void session(struct rach_dl_state *dl)
 		const uint32_t c = s3_lte_ta_near(&a.ta_cmd, sf), soon = sf_after(600);
 		const uint32_t pin = !a.ta_grid && c > a.ta_cmd.ref && a.ta_cmd.fired_at < c && soon > c && soon <= c + 9U ? c + 9U : 0U;
 
-		if (due && !order && alive()) {
+		if (due && !order && !lapsed && alive()) {
 			a.noseed = 0; /* alive: two more SRs before the next knock */
 		} else if (due) {
 			(void)knock(dl);
@@ -1320,6 +1327,7 @@ static int si_read(unsigned subframes)
 	struct esp_sdr_sib1_cell c = {0};
 	struct esp_sdr_sib2_rach r, seen = {0};
 	bool sib1 = false, fresh = false, once = false; /* fresh: SIB2 read in this call; once: seen read once */
+	static unsigned place; /* the subframe of its window SIB2 was in the last time: there first */
 
 	for (unsigned k = 0, j = 0; k < subframes && (!sib1 || !sib2_known); k++, j += sib1) {
 		struct lte20_control control = {0};
@@ -1327,7 +1335,9 @@ static int si_read(unsigned subframes)
 
 		/* SIB1: subframe 5 of even frames. SIB2, in the first SI message (36.331 5.2.3): its window opens at subframe
 		 * 0 of frames with SFN mod T = 0 for w ms; each of its subframes is tried twice, in turn. */
-		for (const unsigned w = (j / 2U) % MAX(c.si_window_ms, 1U);; sf++) {
+		const unsigned w = (place + (once ? 0U : j / 2U)) % MAX(c.si_window_ms, 1U);
+
+		for (;; sf++) {
 			const unsigned sfn = (cell.sfn0 + sf / 10U) % 1024U;
 
 			if (!sib1 ? sf % 10U == 5U && sfn % 2U == 0U :
@@ -1354,6 +1364,7 @@ static int si_read(unsigned subframes)
 
 			seen = r;
 			once = true;
+			place = w;
 			if (!again) continue;
 			sib2_known = fresh = true;
 			lte20_sib2 = r;
@@ -1364,19 +1375,63 @@ static int si_read(unsigned subframes)
 	return !sib1 || !sib2_known ? -ENOMSG : LTE20_UL_MHZ != 0U ? 0 : -ERANGE;
 }
 
-/* Random access up to the Msg4. 0 with a.rnti, a.ta, a.msg4_sf and the setup's config. */
-static int access20(uint8_t *block, size_t cap)
+/* One random access up to the Msg4. 0 with a.rnti, a.ta, a.msg4_sf and the setup's config. */
+static int access_try(const uint8_t *ccch, uint8_t *block, size_t cap)
 {
 	struct lte20_control control = {0};
 	struct esp_sdr_rar rar = {0};
-	uint8_t ccch[ESP_SDR_MSG3_CCCH_BYTES], random_id[5];
 	uint32_t tx_sf = 0;
-	int length, ret = -ENOMSG;
+	int length, ret = rach20(ccch, block, cap, &rar, &tx_sf);
 
-	/* The cell's PSS and SSS fade for ~0.1 s at times (a wrong PCI, or none): a new search right away finds it. */
+	if (rar.temp_crnti == 0U) return ret != 0 ? ret : -ENOMSG;
+	reach(st_rar);
+	a.rnti = rar.temp_crnti;
+	a.ta = rar.timing_advance;
+	if (ret != 0) return ret;
+	reach(st_msg3);
+	/* The Msg4 comes 4 or 5 subframes after the Msg3, then 4 more copies 8 apart: the looks (5-9 ms each) go to the
+	 * copies by turns, then a later start, then anywhere. */
+	static const uint8_t msg4_at[] = {4, 13, 20, 29, 38};
+	unsigned seen = 0, read = 0;
+
+	for (unsigned i = 0; i < 12U; i++) {
+		const uint32_t at = MAX(i < ARRAY_SIZE(msg4_at) ? tx_sf + msg4_at[i] : 0U, sf_after(1000));
+
+		length = lte20_rx_block(&cell, at, a.rnti, block, cap, &control);
+		seen += control.dl_found;
+		read += length > 0;
+		ret = length > 0 ? esp_sdr_msg4_setup_request(block, (size_t)length, ccch, &a.sr) : 0;
+		if (ret == -ECONNREFUSED) {
+			con_print("a20: the cell refuses the access for %u s", a.sr.wait_s);
+			return ret;
+		}
+		if (ret == 1) {
+			a.msg4_sf = a.ms0 = at;
+			reach(st_msg4);
+			/* No HARQ ACK: the Msg4 is decoded 15 ms late and the copies' DCIs move; the eNB grants ~84 ms on
+			 * (1 PRB) without one. Nothing may delay the return: a 16 ms pause here (any PUCCH, or a sleep) lost
+			 * the first grants for 0.1-2 s. */
+			return 0;
+		}
+	}
+	con_print("a20: no Msg4: of 12 looks %u with a DCI for us, %u blocks read, the last one's answer %d", seen, read, ret);
+	return -ENOMSG;
+}
+
+/* To the Msg4: the cell, its system information, the random access (again at once when it fails). */
+static int access20(uint8_t *block, size_t cap, bool here)
+{
+	uint8_t ccch[ESP_SDR_MSG3_CCCH_BYTES];
+	/* Back on the cell whose clock was kept (here): its SIB1 shows it. Else the search. The cell's PSS and SSS fade for ~0.1 s
+	 * at times (a wrong PCI, or none): a new search right away finds it. */
+	int ret = here ? si_read(sib2_known ? 6 : 24) : -ENOMSG;
+
+	if (here && ret == -ENOMSG && !sib2_known) ret = si_read(24); /* the cell is there: a new SIB2 */
+	if (here && ret == -ENOMSG) (void)radio_prepare();
+	here = ret == 0;
 	for (unsigned k = 0; k < 3U && ret == -ENOMSG; k++) ret = sync20();
 
-	if (ret == 0) {
+	if (ret == 0 && !here) {
 		static uint32_t known; /* another cell: SIB2 is read again */
 		const uint32_t now = (uint32_t)LTE20_PCI << 16 | LTE20_DL_MHZ;
 
@@ -1392,37 +1447,10 @@ static int access20(uint8_t *block, size_t cap)
 	if (ret == 0) ret = preamble ? phy10_prach_prepare(lte_ue_get(), lte20_sib2.root, lte20_sib2.zcz, rapid) : -ENODEV;
 	if (ret == 0) ret = lte20_tune_all(&a.rest); /* the uplink is known now */
 	if (ret != 0) return ret;
-	uint32_t seed[2];
-
-	sdr_random_fill(seed, sizeof(seed));
-	memcpy(random_id, seed, sizeof(random_id));
-	esp_sdr_msg3_request(ccch, random_id);
+	s3_softsim_msg3(ccch);
 	reach(st_prach);
-	ret = rach20(ccch, block, cap, &rar, &tx_sf);
-	if (rar.temp_crnti == 0U) return ret != 0 ? ret : -ENOMSG;
-	reach(st_rar);
-	a.rnti = rar.temp_crnti;
-	a.ta = rar.timing_advance;
-	if (ret != 0) return ret;
-	reach(st_msg3);
-	/* The Msg4 comes 4 or 5 subframes after the Msg3, then 4 more copies 8 apart: the looks (5-9 ms each) go to the
-	 * copies by turns, then a later start, then anywhere. */
-	static const uint8_t msg4_at[] = {4, 13, 20, 29, 38};
-
-	for (unsigned i = 0; i < 12U; i++) {
-		const uint32_t at = MAX(i < ARRAY_SIZE(msg4_at) ? tx_sf + msg4_at[i] : 0U, sf_after(1000));
-
-		length = lte20_rx_block(&cell, at, a.rnti, block, cap, &control);
-		if (length > 0 && esp_sdr_msg4_setup_request(block, (size_t)length, ccch, &a.sr) == 1) {
-			a.msg4_sf = a.ms0 = at;
-			reach(st_msg4);
-			/* No HARQ ACK: the Msg4 is decoded 15 ms late and the copies' DCIs move; the eNB grants ~84 ms on
-			 * (1 PRB) without one. Nothing may delay the return: a 16 ms pause here (any PUCCH, or a sleep) lost
-			 * the first grants for 0.1-2 s. */
-			return 0;
-		}
-	}
-	return -ENOMSG;
+	for (unsigned k = 0; k < access_max && (k == 0U || (ret != 0 && ret != -ENOTSUP && ret != -ECONNREFUSED)); k++) ret = access_try(ccch, block, cap);
+	return ret;
 }
 
 /* One row per sign-in (at its link's end). cal: the control capture's offset minus the subframe capture's (samples), the
@@ -1431,6 +1459,12 @@ static void report(int ret)
 {
 	static unsigned attempt;
 
+	char steps[160] = "";
+
+	for (unsigned k = 1, n = 0; k < st_count; k++) {
+		if (a.step[k] != 0U) n += (unsigned)snprintf(steps + n, sizeof(steps) - n, " %s %u", stage_names[k], a.step[k]);
+	}
+	con_print("a20: ms to%s", steps);
 	con_print("a20: attempt %u ret=%d stage=%s cfo=%d ppb=%d cal=%d heard=%d knocks=%u/%u rel=%d ta=%d data=%u gain=%d pci=%u", attempt++, ret,
 		  stage_names[a.stage], (int)cell.cfo_hz, (int)xtal_ppb,
 		  cell.cal_known[0] && cell.cal_known[1] ? cell.cal[0] - cell.cal[1] : 9999,
@@ -1450,27 +1484,48 @@ static void report(int ret)
 	}
 }
 
+/* At rest between two links: the clock of the cell once a second, its system information every ten, so that the way back needs
+ * no search. Not seen for ten seconds: it does. */
+void ue20_rest(void)
+{
+	static uint32_t si_at;
+	struct esp_sdr_rx_span span;
+	const uint32_t sf = sf_after(0);
+	int start;
+
+	if (!cell.synced || sf < radio_steered() + 1000U) return;
+	if (sf > radio_steered() + 10000U) cell.synced = false;
+	else if (sf - si_at > 10000U) si_at = sf, (void)si_read(24);
+	else (void)lte20_rx_capture(&cell, sf_after(1000), LTE20_SF_CAPTURE, &span, &start);
+}
+
 int ue20_sign_in(struct lte_ue *ue, int32_t khz, unsigned pci)
 {
 	struct rach_dl_state *dl = ue->dl_state;
 	struct lte_facts *f = &ue->facts;
-	const bool named = khz != 0;
+	static int32_t last;
+	static uint8_t lost; /* sign-ins in a row without a Msg4: from the third on the cell is searched again */
+	const bool named = khz != 0, here = s3_softsim_back() && cell.synced && lost < 2U && (!named || khz == last);
 
 	lte_note(ue, LTE_NOTE_RADIO | LTE_NOTE_SYNC);
-	if (!named) khz = ue20_cell();
+	if (here) khz = last;
+	else if (!named) khz = ue20_cell();
 	if (khz == 0) return -ENOMSG; /* no cell we may join */
-	ue20_carrier(khz);
+	if (!here) ue20_carrier(last = khz);
 	only_pci = pci;
 	memset(&a, 0, sizeof(a));
 	memset(&st, 0, sizeof(st));
+	a.begun = sdr_cycles64();
 	memset(&dl->rx, 0, sizeof(dl->rx));
+	dl->rx.srb2 = true;
 	memset(a.dl_ndi, 0xff, sizeof(a.dl_ndi));
 	a.cur = &a.tx;
 	a.srb2.lcid = 2;
 	a.ta_cmd.seen_at = 1;
-	int ret = radio_prepare();
+	int ret = here ? 0 : radio_prepare();
 
-	if (ret == 0) ret = access20(dl->tb, sizeof(dl->tb));
+	if (ret == 0) ret = access20(dl->tb, sizeof(dl->tb), here);
+	lost = ret == 0 || ret == -ECONNREFUSED ? 0U : lost + (lost < UINT8_MAX);
 	if (ret == 0) {
 		const int size = s3_softsim_prepare_attach(a.sr.transaction, a.pdcp, sizeof(a.pdcp));
 
@@ -1504,7 +1559,8 @@ int ue20_sign_in(struct lte_ue *ue, int32_t khz, unsigned pci)
 	f->query_sent = a.stage >= st_message;
 	f->answered = a.stage >= st_reply;
 	report(ret);
-	sdr_sleep_ms(300);
+	if (ret != 0) sdr_sleep_ms(300);
+	for (unsigned k = 0; ret == -ECONNREFUSED && k < 50U * a.sr.wait_s && s3_softsim_hold_keep(); k++) sdr_sleep_ms(20); /* 36.331 5.3.3.8 */
 	xtal_keep();
 	/* The uplink out of the radio's reach: once can be a SIB1 read wrong. */
 	static unsigned unreachable;

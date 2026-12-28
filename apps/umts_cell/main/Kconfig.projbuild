@@ -1,0 +1,28 @@
+menu "umts_cell"
+
+    config UMTS_CELL_ALLOW_TX
+        bool "The radio may transmit"
+        default n
+        depends on !UMTS_CELL_HEAR
+        help
+            The test cell sends on licensed frequencies. Say yes only in a shielded lab, with the board cabled to
+            the phone under test, or with a licence for the frequency. With no, nothing is ever sent.
+
+    choice UMTS_CELL_PART
+        prompt "This board is"
+        default UMTS_CELL_ALONE
+
+        config UMTS_CELL_ALONE
+            bool "the whole cell, mouth and ear by turns"
+            help
+                Needs a board with PSRAM (2 MB) to have our own phone beside a shop phone.
+
+        config UMTS_CELL_SEND
+            bool "the sending one of two boards"
+
+        config UMTS_CELL_HEAR
+            bool "the hearing one of two boards (receive only)"
+
+    endchoice
+
+endmenu

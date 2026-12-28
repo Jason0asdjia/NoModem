@@ -1,0 +1,6 @@
+# umts_cell: on top of components/modem/lte_netif/sdkconfig.lte.
+# The partitions of cell_scan: NVS holds the board's crystal value.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../cell_scan/partitions.csv"
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+# CONFIG_ESPTOOLPY_FLASHMODE_QIO is not set

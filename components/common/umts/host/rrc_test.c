@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The one message that no recorded sign-in carries to a reader outside, the bearers of a call, against the bits that an ASN.1 library (pycrate) made of
+ * 25.331 13.7.3's values; and random messages for the sanitizers. tshark reads all the others: session_check.py. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "umts_rrc.h"
+
+static const char speech[] = "38006aa7400044238830030002b88300b00233883013004301d06084186a100014027418a5063a8c0015111d064a4196a500094867419ad067a9c00353208058090525a4c49a95cafc18022144001381051023c74088067088ef404200f0222ea01900882239f66380088000204e0414408f1d5603040a101c34fbf88005684e1201420001056800014200";
+
+int main(void)
+{
+	uint8_t msg[300];
+	char hex[601] = "";
+	struct umts_rrc r;
+	const int n = umts_rrc_write(&(struct umts_rrc){.kind = UMTS_BEARER_SETUP, .transaction = 1, .rab = 1, .speech = true}, false, msg, sizeof(msg));
+	for (int i = 0; i < n; i++) sprintf(hex + 2 * i, "%02x", msg[i]);
+	const int bad = strcmp(hex, speech) || umts_rrc_read(UMTS_DL_DCCH, msg, 8U * (unsigned)n, &r) || !r.speech || r.rab != 1 || r.state != UMTS_CELL_DCH;
+	printf("  the call's bearers, %d bytes: %s\n", n, bad ? "FAIL" : "as the library writes them");
+	unsigned good = 0;
+	for (unsigned i = 0; i < 2000000; i++) {
+		const size_t bits = (size_t)rand() % 400;
+		uint8_t *const exact = malloc(bits / 8 + 1);		/* a byte too far is seen */
+		for (size_t k = 0; k <= bits / 8; k++) exact[k] = (uint8_t)(rand() >> 7);
+		good += umts_rrc_read((unsigned)rand() % 4 * 32, exact, bits, &r) == 0;
+		free(exact);
+	}
+	printf("  2000000 random messages, %u of them could be read\n", good);
+	return bad;
+}

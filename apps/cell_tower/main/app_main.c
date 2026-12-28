@@ -2,6 +2,7 @@
 /* cell_tower: the ESP32-S3 as an LTE cell tower (eNB). A band-1, 10 MHz cell: PSS/SSS, CRS, the PBCH with the MIB
  * (50 PRB, 2 antenna ports) and SIB2 in subframe 0, SIB1 (TAC 1, the PLMN of the first test card on the boot line) in
  * subframe 5. In between it hears the random access and the uplink of the cards' UEs and attaches them (enb_m4.h).
+ * While it runs, "t <number> <text>" sends a text message to a card's phone (99910001: the first one, 99910002).
  * It transmits only in a build with CELL_TOWER_ALLOW_TX, and only after the boot line with a test card.
  *
  * The radio and its DAC staging run on a dedicated pinned core, like the UE apps. */

@@ -3,6 +3,7 @@
 #include "tower_dl.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -24,10 +25,14 @@ enum {
 	cause_unknown_apn = 27,		/* ESM */
 };
 
+enum { dl_nas_transport = 0x62, ul_nas_transport, sms_only = 0xf1 /* Additional update type */ };
+
 static unsigned be16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
 static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 /* An uplink SDU, a downlink RLC PDU: built behind the packets that wait. */
 static uint8_t *work(struct tower_link *t) { return t->queue + t->waiting; }
+
+static struct tower_ue *kept(const struct tower_link *t) { return t->net->ues ? &t->net->ues[t->who] : NULL; }
 
 /* EIA2 of msg against mac (check) or into it. 0, -EACCES or -EIO. */
 static int integrity(const uint8_t key[16], uint32_t count, uint8_t bearer, bool check, const uint8_t *msg,
@@ -97,6 +102,7 @@ static size_t start_rrc(struct tower_link *t, uint8_t message)
 static int protect_nas(struct tower_link *t, uint8_t header, uint8_t *nas, size_t n)
 {
 	const uint32_t count = t->nas_dl++;
+	if (kept(t)) kept(t)->nas_dl = t->nas_dl;
 	nas[0] = header;
 	nas[5] = (uint8_t)count;
 	int rc = header == hdr_integrity_new ? 0 :
@@ -168,7 +174,19 @@ static int send_packet(struct tower_link *t)
 	return rc ? rc : tx_start(t, TOWER_DRB_LCID, n);
 }
 
-/* Nothing is on its way: the waiting NAS answers, then on a closing link the RRCConnectionRelease, else a packet. */
+/* The text in the card's box, as a Downlink NAS Transport (TS 24.301 8.2.12), under a new RP reference. */
+static int send_text(struct tower_link *t)
+{
+	const struct nr_box *b = &t->net->post.boxes[t->who];
+	uint8_t *nas = work(t), *p = nas + nas_header;
+	p[0] = 0x07, p[1] = dl_nas_transport, p[2] = b->size;
+	memcpy(p + 3, b->cp, b->size);
+	p[3 + 4] = ++kept(t)->ref;
+	t->texting = true;
+	return send_nas(t, hdr_ciphered, nas, 3U + b->size);
+}
+
+/* Nothing is on its way: the waiting NAS answers, then on a closing link the RRCConnectionRelease, else a text, a packet. */
 static int send_next(struct tower_link *t)
 {
 	if (t->next_size) {
@@ -179,6 +197,8 @@ static int send_next(struct tower_link *t)
 		memmove(t->next, t->next + 1 + n, t->next_size);
 		return send_nas(t, t->nas_on ? hdr_ciphered : 0, nas, n);
 	}
+	if (t->state == TOWER_ATTACH_ACTIVE && !t->texting && kept(t) && kept(t)->texts && t->net->post.boxes &&
+	    t->net->post.boxes[t->who].size) return send_text(t);
 	if (t->state != TOWER_ATTACH_CLOSING) return t->waiting && t->state < TOWER_ATTACH_CLOSING ? send_packet(t) : 0;
 	size_t pos = start_rrc(t, S3_LTE_RRC_DL_CONNECTION_RELEASE);
 	write_bits(t->tx.sdu + 1, &pos, 1, 1 + 2 + 3 + 2);	/* c1, r8, no optional field, cause other */
@@ -212,7 +232,9 @@ static void ue_address(const struct tower_net *net, unsigned who, uint8_t ip[4])
 
 /* Attach Accept with the Activate Default EPS Bearer Context Request (TS 24.301 8.2.1, 8.3.6) at p. A combined
  * attach gets the combined result: with "EPS only" and cause 18 a voice-centric phone leaves LTE (5.5.1.3.4.3).
- * No EPS network feature support: no IMS voice, so that it does not ask for an IMS connection again and again. */
+ * No EPS network feature support: no IMS voice, so that it does not ask for an IMS connection again and again; its texts then
+ * come over NAS. For them it gets a location area (the tracking area's code) and a TMSI (top bits not 11: 23.003 2.4), and
+ * the additional result "SMS only" if it asked for that: only then, or a voice-centric phone leaves LTE for it. */
 static size_t attach_accept(const struct tower_link *t, uint8_t *p)
 {
 	const struct tower_net *net = t->net;
@@ -230,13 +252,15 @@ static size_t attach_accept(const struct tower_link *t, uint8_t *p)
 #endif
 	const uint8_t tail[] = {0x50, 11, 0xf6 /* GUTI */, plmn[0], plmn[1], plmn[2], net->mme[0], net->mme[1],
 				net->mme[2], net->tmsi[0], net->tmsi[1], net->tmsi[2],
-				(uint8_t)(net->tmsi[3] + t->who)};
+				(uint8_t)(net->tmsi[3] + t->who),
+				0x13, plmn[0], plmn[1], plmn[2], net->tac[0], net->tac[1],
+				0x23, 5, 0xf4, net->tmsi[0] & 0x3fU, net->tmsi[1], net->tmsi[2], (uint8_t)(net->tmsi[3] + t->who), 0xf2};
 	uint8_t *at = put(p, head, sizeof(head));
 	at = put(at, t->apn, 1U + t->apn[0]);
 	at = put(at, pdn, sizeof(pdn) - (t->pdn_type == 1 ? 2 : 0));
 	at = put(at, pco, sizeof(pco));
 	put16(p + 11, (unsigned)(at - p) - 13U);
-	return (size_t)(put(at, tail, sizeof(tail)) - p);
+	return (size_t)(put(at, tail, sizeof(tail) - (t->sms_only ? 0 : t->combined ? 1 : 14)) - p);
 }
 
 /* RLC-Config am for a slow tower: t-PollRetransmit 200 ms, no poll but the last PDU's (pollPDU pInfinity,
@@ -253,14 +277,16 @@ static const uint8_t rrcd[][2] = {		/* RadioResourceConfigDedicated */
 	{3, 1 + 2}, {13 - 1, 4}, {1, 4}, {1, 3}, {3, 2},	/* priority 13, kBps8, ms100, logicalChannelGroup 3 */
 };
 
+/* With the Attach Accept; without one for a phone that was here (service). */
 static int send_reconfiguration(struct tower_link *t)
 {
+	const bool accept = !(t->done & done_attach);
 	uint8_t nas[nas_bytes], *rrc = t->tx.sdu + 1;
-	int n = protect_nas(t, hdr_ciphered, nas, attach_accept(t, nas + nas_header));
+	int n = accept ? protect_nas(t, hdr_ciphered, nas, attach_accept(t, nas + nas_header)) : 0;
 	if (n < 0) return n;
 	size_t pos = start_rrc(t, S3_LTE_RRC_DL_CONNECTION_RECONFIGURATION);
-	write_bits(rrc, &pos, 0x0c, 1 + 3 + 6);	/* c1, r8; dedicatedInfoNASList, radioResourceConfigDedicated */
-	write_bits(rrc, &pos, (unsigned)n, 4 + 8);	/* One NAS PDU, its length */
+	write_bits(rrc, &pos, accept ? 0x0c : 0x04, 1 + 3 + 6);	/* c1, r8; dedicatedInfoNASList, radioResourceConfigDedicated */
+	if (accept) write_bits(rrc, &pos, (unsigned)n, 4 + 8);	/* One NAS PDU, its length */
 	for (int i = 0; i < n; i++) write_bits(rrc, &pos, nas[i], 8);
 	for (size_t i = 0; i < sizeof(rrcd) / sizeof(rrcd[0]); i++) write_bits(rrc, &pos, rrcd[i][0], rrcd[i][1]);
 	t->state = TOWER_ATTACH_RECONF;
@@ -292,7 +318,9 @@ static const uint8_t *find_ie(const uint8_t *p, size_t left, uint8_t iei)
 static void detach(struct tower_link *t, const uint8_t *nas)
 {
 	if (!(nas[2] & 8U)) answer(t, (const uint8_t[]){0x07, 0x46}, 2);
-	if ((nas[2] & 7U) != 2) t->state = TOWER_ATTACH_CLOSING;
+	if ((nas[2] & 7U) == 2) return;
+	if (kept(t) && t->nas_on) kept(t)->here = false;
+	t->state = TOWER_ATTACH_CLOSING;
 }
 
 /* The card a GUTI (its value, 11 octets) of ours names, 0 for any other. */
@@ -337,6 +365,30 @@ int tower_attach_initial(struct tower_link *t, const struct tower_sub *subs, uns
 	return -ECONNREFUSED;
 }
 
+bool tower_attach_service(struct tower_link *t, unsigned count, const uint8_t *nas, size_t size)
+{
+	if (size != 4 || nas[0] != 0xc7) return false;		/* TS 24.301 8.2.25: KSI and 5 bits of the COUNT, half a MAC */
+	for (unsigned who = 0; t->net->ues && who < count; who++) {
+		const struct tower_ue *u = &t->net->ues[who];
+		const uint32_t ul = u->nas_ul + ((nas[1] - u->nas_ul) & 31U);
+		uint8_t mac[4] = {0};
+		if (!u->here || nas[1] >> 5 != u->ksi) continue;
+		s3_lte_nas_key(u->kasme, S3_LTE_ALG_NAS_INT, S3_LTE_EIA2, t->k_int);
+		if (s3_lte_eia2(t->k_int, ul, S3_LTE_NAS_BEARER, S3_LTE_NAS_DIR_UL, nas, 16, mac) || memcmp(mac + 2, nas + 2, 2)) continue;
+		s3_lte_nas_key(u->kasme, S3_LTE_ALG_NAS_ENC, u->eea, t->k_enc);
+		s3_lte_as_sec_derive(&t->as, u->kasme, ul, u->eea, S3_LTE_EIA2);
+		t->as.state = S3_LTE_AS_SEC_ACTIVE;
+		t->who = (uint8_t)who, t->eea = u->eea, t->combined = u->texts;
+		t->nas_dl = u->nas_dl, t->nas_ul = t->net->ues[who].nas_ul = ul + 1U;
+		t->nas_on = true;
+		t->done = done_attach;
+		t->state = TOWER_ATTACH_RRC_SMC;
+		return send_rrc_smc(t) == 0;
+	}
+	wipe(t->k_int, sizeof(t->k_int));
+	return false;
+}
+
 int tower_attach_begin(struct tower_link *t, const uint8_t *req, size_t size, const struct tower_av *av)
 {
 	if (!t || !t->net || !req || !av) return -EINVAL;
@@ -353,6 +405,8 @@ int tower_attach_begin(struct tower_link *t, const uint8_t *req, size_t size, co
 	if (esm_size < 4 || at > size || (esm[0] & 0x0fU) != 2 || esm[2] != 0xd0) return -EBADMSG;
 	if (!(cap[2] & eia2_bit)) return -ENOTSUP;		/* Never EIA0 */
 	t->combined = (req[2] & 7U) == 2;
+	t->sms_only = t->combined && find_ie(req + at, size - at, sms_only);
+	t->ksi = av->ksi & 7U;
 	t->pti = esm[1];
 	t->pdn_type = esm[3] >> 4 & 7U;
 	t->esm_info = find_ie(esm + 4, esm_size - 4, 0xd1) != NULL;
@@ -382,6 +436,56 @@ int tower_attach_begin(struct tower_link *t, const uint8_t *req, size_t size, co
 	return send_nas(t, hdr_integrity_new, nas, 5U + caps[-1]);
 }
 
+/* A phone's part of a text message (TS 24.011) and our answers, each a Downlink NAS Transport. */
+static int text(struct tower_link *t, const uint8_t *cp, size_t n)
+{
+	uint8_t out[2][8], nas[3 + 7] = {0x07, dl_nas_transport};
+	int to;
+	const int answers = nr_post_up(&t->net->post, t->who, &t->texting, cp, n, out, &to);
+	if (to >= 0 && t->net->ues) t->net->ues[to].pages = 0;
+	for (int i = 0; i < answers; i++) {
+		memcpy(nas + 2, out[i], 1U + out[i][0]);	/* The container: its size, the CP message */
+		answer(t, nas, 3U + out[i][0]);
+	}
+	return answers < 0 ? answers : 0;
+}
+
+int tower_text(const struct tower_net *net, const char *to, const char *text)
+{
+	const int who = nr_post_box(&net->post, to), rc = nr_post_text(&net->post, to, net->post.console, text);
+	if (who >= 0) net->ues[who].pages = 0;
+	return rc < 0 ? rc : 0;
+}
+
+static bool waits(const struct tower_net *net, unsigned who)
+{
+	return net->post.boxes[who].size && net->ues[who].here && net->ues[who].texts && net->ues[who].pages < TOWER_PAGES;
+}
+
+bool tower_text_waits(const struct tower_net *net, int but)
+{
+	for (unsigned i = 0; net->ues && net->post.boxes && i < net->post.count; i++) if ((int)i != but && waits(net, i)) return true;
+	return false;
+}
+
+int tower_page(const struct tower_net *net, const struct tower_sub *subs, unsigned count, uint32_t frame, uint8_t out[TOWER_PAGE_BYTES])
+{
+	for (unsigned i = 0; net->ues && net->post.boxes && i < count; i++) {
+		/* The frame: IMSI mod 1024 mod T (TS 36.304 7.1). */
+		if (!waits(net, i) || (strtoull(subs[i].imsi, NULL, 10) - frame) % TOWER_PAGING_CYCLE) continue;
+		/* PCCH-Message (TS 36.331 6.2.2): Paging with a list of one record: S-TMSI, packet side. */
+		const uint8_t id[5] = {net->mme[2], net->tmsi[0], net->tmsi[1], net->tmsi[2], (uint8_t)(net->tmsi[3] + i)};
+		size_t pos = 0;
+		memset(out, 0, TOWER_PAGE_BYTES);
+		write_bits(out, &pos, 8, 1 + 4);
+		write_bits(out, &pos, 0, 4 + 1 + 2);
+		for (unsigned k = 0; k < sizeof(id); k++) write_bits(out, &pos, id[k], 8);
+		net->ues[i].pages++;
+		return (int)i;
+	}
+	return -1;
+}
+
 static int ul_nas(struct tower_link *t, uint8_t *nas, size_t size)
 {
 	const bool first = t->state == TOWER_ATTACH_NAS_SMC;
@@ -400,6 +504,7 @@ static int ul_nas(struct tower_link *t, uint8_t *nas, size_t size)
 	if (rc == 0) rc = cipher(t, t->k_enc, count, S3_LTE_NAS_BEARER, S3_LTE_NAS_DIR_UL, p, size);
 	if (rc) return rc;
 	t->nas_ul = count + 1U;
+	if (kept(t)) kept(t)->nas_ul = t->nas_ul;
 
 	const bool emm = p[0] == 0x07;
 	if (first && emm && p[1] == 0x5e) {				/* Security Mode Complete */
@@ -407,6 +512,10 @@ static int ul_nas(struct tower_link *t, uint8_t *nas, size_t size)
 		/* K_eNB from this message's COUNT: AS security comes first, so no later one can be meant. */
 		s3_lte_as_sec_derive(&t->as, t->kasme, count, t->eea, S3_LTE_EIA2);
 		t->as.state = S3_LTE_AS_SEC_ACTIVE;
+		if (kept(t)) {
+			*kept(t) = (struct tower_ue){.nas_dl = t->nas_dl, .nas_ul = t->nas_ul, .ksi = t->ksi, .eea = t->eea};
+			memcpy(kept(t)->kasme, t->kasme, sizeof(t->kasme));
+		}
 		wipe(t->kasme, sizeof(t->kasme));
 		t->state = TOWER_ATTACH_RRC_SMC;
 		return send_rrc_smc(t);
@@ -427,10 +536,13 @@ static int ul_nas(struct tower_link *t, uint8_t *nas, size_t size)
 	}
 	if (!(t->done & done_reconf)) return -EPROTO;
 	if (emm && p[1] == 0x48) {	/* TAU Request -> Accept: updated, combined for types 1 and 2 */
-		const uint8_t type = p[2] & 7U;
-		answer(t, (const uint8_t[]){0x07, 0x49, type == 1 || type == 2}, 3);
+		const bool combined = (p[2] & 7U) == 1 || (p[2] & 7U) == 2;
+		const size_t at = size > 3 ? 4U + p[3] : size;
+		if (kept(t)) kept(t)->texts |= combined;
+		answer(t, (const uint8_t[]){0x07, 0x49, combined, 0xf2}, combined && at < size && find_ie(p + at, size - at, sms_only) ? 4 : 3);
 		return 0;
 	}
+	if (emm && p[1] == ul_nas_transport) return p[2] > size - 3 ? -EBADMSG : text(t, p + 3, p[2]);
 	if (emm && p[1] == 0x4c) {	/* Extended Service Request, a call: not now, T3442 30 minutes; stays attached */
 		answer(t, (const uint8_t[]){0x07, 0x4e, cause_no_cs_now, 0x5b, 0x3e}, 5);
 		return 0;
@@ -661,7 +773,10 @@ static void deliver(void *context, const uint8_t *sdu, size_t size)
 	}
 	memcpy(pdu, sdu, size);
 	d->rc = d->lcid == TOWER_DRB_LCID ? ul_drb(t, pdu, size) : ul_srb(t, d->lcid, pdu, size);
-	if (t->state == TOWER_ATTACH_RECONF && t->done == (done_reconf | done_attach)) t->state = TOWER_ATTACH_ACTIVE;
+	if (t->state == TOWER_ATTACH_RECONF && t->done == (done_reconf | done_attach)) {
+		t->state = TOWER_ATTACH_ACTIVE;
+		if (kept(t)) kept(t)->here = true, kept(t)->texts = t->combined, kept(t)->pages = 0;
+	}
 	if (d->lcid != TOWER_DRB_LCID) wipe(pdu, size);
 }
 

@@ -5,16 +5,28 @@
 /* The network side of one UE around its authentication: who may attach; after it NAS and RRC security mode, ESM
  * Information Request (when the UE asks for it), RRCConnectionReconfiguration with the Attach Accept (SRB2, one
  * AM DRB, one IPv4 address), then ping and DNS answers from the tower's own address and a refusal at once for any
- * other traffic (nothing is forwarded), detach, tracking area update and the connection's release.
+ * other traffic (nothing is forwarded), text messages (TS 24.301 5.6.3), detach, tracking area update and the connection's
+ * release; a phone that was here comes back with a Service Request.
  * MAC PDUs in, MAC PDUs out; one DL SDU at a time, cut into AMD PDUs that fit the block. Integrity is always
  * EIA2 after the security mode step. Caller-owned state, no heap, no log, no radio, no clock. */
 
 #include "tower_core.h"
 #include "s3_lte_dl.h"
 #include "s3_lte_sec.h"
+#include "sms.h"
 #ifdef TOWER_HOST
 #include "tower_host.h"
 #endif
+
+/* What the tower keeps of a card's phone between its connections: for its Service Request and its page. */
+struct tower_ue {
+	uint8_t kasme[32];
+	uint32_t nas_dl, nas_ul;	/* Next NAS COUNTs */
+	uint8_t ksi, eea;
+	bool here;			/* Attached: the keys count */
+	bool texts;			/* ... combined, or for "SMS only": it takes text messages over NAS (TS 24.301 5.5.1.3) */
+	uint8_t ref, pages;		/* The last text's reference; pages in a row without an answer */
+};
 
 /* What the tower gives out; must outlive the link. */
 struct tower_net {
@@ -28,6 +40,8 @@ struct tower_net {
 	bool cipher;		/* EEA2 when the UE has it, else EEA0 */
 	const char *apn;	/* For a UE that names none; length-prefixed labels, "\3lab" (at most 32 bytes) */
 	const char *host;	/* The one name DNS resolves, to ip: "\5tower\3lab" */
+	struct tower_ue *ues;	/* One a card; NULL: nothing is kept, an idle phone attaches anew, no text goes down */
+	struct nr_post post;	/* Text messages; with boxes only next to ues */
 };
 
 enum tower_attach_state {
@@ -52,6 +66,7 @@ enum {
 #endif
 	TOWER_TX_PDUS = 16,	/* AMD PDUs of one SDU */
 	TOWER_UL_BYTES = 173,	/* The largest uplink block granted (TBS 1384) */
+	TOWER_PAGES = 10, TOWER_PAGING_CYCLE = 32,	/* Pages for one text; frames, SIB2's (and nB = T: subframe 9) */
 	TOWER_REFUSAL_BYTES = 160,	/* ... and no refusal joins when more than this would wait: three RSTs */
 };
 
@@ -74,11 +89,13 @@ struct tower_link {
 	uint8_t cause;			/* EMM cause of the UE's Security Mode Reject or of our reject */
 	uint8_t txn, done, eea;
 	uint8_t pti, pdn_type;		/* From the PDN Connectivity Request */
-	bool combined, esm_info, nas_on;
+	uint8_t ksi;
+	bool combined, sms_only, esm_info, nas_on;
+	bool texting;			/* The card's text is out; again only in the next connection */
 	uint8_t apn[33];		/* Length, labels: the UE's or net's */
 	uint8_t kasme[32], k_int[16], k_enc[16];	/* K_ASME goes once K_eNB is used */
 	uint32_t nas_dl, nas_ul;	/* Next NAS COUNTs */
-	uint8_t next[24], next_size;	/* Plain NAS answers that wait for tx, each behind its size: one of every kind fits */
+	uint8_t next[44], next_size;	/* Plain NAS answers that wait for tx, each behind its size: one of every kind fits */
 	struct s3_lte_as_sec as;
 	struct tower_bearer rb[TOWER_DRB_LCID];	/* By LCID - 1: SRB1, SRB2, DRB */
 	struct {
@@ -98,6 +115,7 @@ struct tower_link {
  *     Failure, cause 20:    init(1 + k, k, 1 + k, k); who = initial(failed + 1)
  *     Failure, cause 21:    tower_emm_auth_failure(), the same subs[who] again
  *     Response, RES right:  init(1 + k, k, 1 + k, k); link->who = who; begin()
+ *   SetupComplete of a phone that was here (net->ues): init as above; service() instead of all this
  *   then until RELEASED and retry() is false: ul() for each UL block, dl() for each DL chance, retry() on a timer.
  * The UE bars the cell after three failures in a row of any cause, or when no new request follows a failure within
  * 15 s (TS 24.301 5.4.2.7): after two failures only the retry of a synch failure may still go out. */
@@ -116,6 +134,20 @@ int tower_attach_initial(struct tower_link *t, const struct tower_sub *subs, uns
 /* After a verified Authentication Response: queue the NAS Security Mode Command. req: the Attach Request NAS
  * (capabilities, PTI). Returns 0, -EBADMSG or -ENOTSUP (no EIA2: reject the UE). */
 int tower_attach_begin(struct tower_link *t, const uint8_t *req, size_t size, const struct tower_av *av);
+
+/* A Service Request that the keys of one of count cards prove: the RRC Security Mode Command is queued, the phone gets its bearer
+ * back. False: anything else; tower_attach_initial() has the answer. */
+bool tower_attach_service(struct tower_link *t, unsigned count, const uint8_t *nas, size_t size);
+
+/* A text message of the tower's console to a card's number: it waits in the card's box (size 0 again: the phone has it).
+ * 0, or nr_post_text()'s error; -EBUSY: the one that waits is paged for again. */
+int tower_text(const struct tower_net *net, const char *to, const char *text);
+/* Does a text wait for a phone that is not on this connection? */
+bool tower_text_waits(const struct tower_net *net, int but);
+/* The page due in this radio frame, subframe 9, for an idle phone: the PCCH message, TOWER_PAGE_BYTES in out. Returns its card, or -1.
+ * To be asked for each frame once, while no phone is connected. */
+enum { TOWER_PAGE_BYTES = 7 };
+int tower_page(const struct tower_net *net, const struct tower_sub *subs, unsigned count, uint32_t frame, uint8_t out[TOWER_PAGE_BYTES]);
 
 /* Attach Reject, then the release. */
 void tower_attach_reject(struct tower_link *t, uint8_t cause);

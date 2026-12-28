@@ -187,7 +187,7 @@ void nr_radio_warm(const struct nr_sib1 *sib)
 	struct nr_dl_slot s = {.start = 80, .tone0 = -288, .first_pilot = 3, .lo_khz = 2000000};
 	struct nr_run r = {0};
 	struct nr_rar rar;
-	uint8_t out[160] = {0};
+	uint8_t out[NR_BLOCK] = {0};
 	size_t counts[3];
 	nr_radio_capture = no_capture;
 	(void)nr_radio_slot(&s, 1, NR_RA, 0, nr_radio_soft, NULL, &r, out);

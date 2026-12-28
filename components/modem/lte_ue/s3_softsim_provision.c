@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sms.h"
 #include "uicc/utils.h"
 
 /* The loaded profile (RAM: a reset empties it); SQN state and session live in RTC memory. */
@@ -66,27 +67,95 @@ static struct s3_lte_up_store up_store;
 
 /* Hold mode (lte_ue_hold in lte_ue.h) */
 
-/* Two packet slots (PDCP header + IP), alternating; started: link up told. */
+/* Two packet slots (PDCP header + IP), alternating; started: this link's bearer is; told: the hold knows the address. */
 static uint8_t hold_slot[2][S3_LTE_PDCP_DRB_HEADER + LTE_UE_HOLD_MTU];
-static bool hold_started;
+static bool hold_started, hold_told;
+/* The last packet taken, plain; again: it goes (once more) on the next link. back: that link starts with a Service Request;
+ * idle: tries without a bearer, and links that took a packet and gave no sign of it, in a row. */
+static uint8_t hold_ip[LTE_UE_HOLD_MTU], hold_idle;
+static size_t hold_size;
+static bool hold_again, hold_back;
+/* The last packet's time, up or down. A link that ended so soon after it was in use: back at once (now), so that the next packet
+ * need not wait and what the network has for us arrives: nothing here listens to its paging. */
+static uint64_t hold_at;
+static bool hold_now, hold_asked;	/* asked: nothing has come down since our last packet */
+enum { hold_idle_max = 6 /* then a new attach */, hold_answer_s = 5 };
 static const struct lte_ue_hold *hold_hooks;
 
 void s3_softsim_hold_set(const struct lte_ue_hold *hold)
 {
 	hold_hooks = hold;
+	hold_back = false;
+	hold_idle = 0;
+}
+
+/* Text messages: the owner's task fills texts.cp while size is 0, the radio task does the rest. */
+static struct s3_lte_texts texts;
+static uint64_t text_at;	/* When ours went, in cycles */
+static bool text_silent;	/* No word came back about it: the link is given up */
+enum { text_wait_s = 30 };	/* ... and then its report must be here */
+
+static bool text_waits(void)
+{
+	return s3_lte_texts && (session()->bearer.flags & S3_LTE_BEARER_TEXTS) && __atomic_load_n(&texts.size, __ATOMIC_ACQUIRE);
+}
+
+static void text_failed(void)
+{
+	texts.sent = false;
+	texts.size = 0;
+	texts.done(texts.arg, false);
 }
 
 bool s3_softsim_hold_keep(void)
 {
 	const struct lte_ue_hold *h = hold_hooks;
-	return !h->keep || h->keep(h->arg);
+	return !text_silent && (!h->keep || h->keep(h->arg));
 }
 
 /* The next packet from the hold's source behind the PDCP header: its size, 0 none. */
 static size_t hold_take(uint8_t *slot)
 {
 	const struct lte_ue_hold *h = hold_hooks;
-	return h->next_ul(h->arg, slot + S3_LTE_PDCP_DRB_HEADER, LTE_UE_HOLD_MTU);
+	if (!hold_again) {
+		const size_t n = h->next_ul(h->arg, hold_ip, sizeof(hold_ip));
+		if (!n) return 0;
+		hold_size = n;
+	}
+	hold_again = false;
+	hold_at = sdr_cycles64();
+	hold_asked = true;
+	memcpy(slot + S3_LTE_PDCP_DRB_HEADER, hold_ip, hold_size);
+	return hold_size;
+}
+
+bool s3_softsim_hold_on(void)
+{
+	const struct lte_ue_hold *h = hold_hooks;
+	const struct s3_lte_srb1_tx *tx = &up_state.tx;
+	const bool open = tx->submitted < tx->length || up_state.acked_sn != tx->next_sequence || up_state.rx.seg_so || up_state.rx.sdu_open;
+	if (hold_started && (!open || up_state.rx.pdus || up_state.status_pdus)) hold_idle = 0;
+	else hold_idle += lte_ue_get()->facts.access_ret != -ECONNREFUSED;	/* told to wait: that is no failure */
+	const uint64_t ago = (sdr_cycles64() - hold_at) / (1000000U * SDR_CYCLES_PER_US);
+	/* The last packet goes again: not confirmed, its answer half here, or none yet: a cell that lets go confirms and drops it. */
+	hold_again |= hold_started && hold_size && (open || (hold_asked && ago < hold_answer_s));
+	if (hold_started) hold_now = ago < CONFIG_LTE_UE_STAY_S;
+	if (hold_idle >= hold_idle_max && !hold_again) hold_idle = 0, hold_now = false;	/* nothing waits for it: later */
+	hold_back = hold_told && (session()->bearer.flags & S3_LTE_BEARER_TMSI) && nas_sec()->state == S3_LTE_NAS_SEC_ACTIVE &&
+		    hold_idle < hold_idle_max;
+	ss_memzero(&up_state, sizeof(up_state));
+	hold_started = text_silent = false;
+	if (texts.sent) text_failed();	/* its report was this link's */
+	while (hold_back && !hold_again && !hold_now && !text_waits() && s3_softsim_hold_keep()) {
+		hold_size = h->next_ul(h->arg, hold_ip, sizeof(hold_ip));
+		hold_again = hold_size != 0;
+		if (hold_again) break;
+#if CONFIG_LTE_CELL_20MHZ
+		ue20_rest();
+#endif
+		sdr_sleep_ms(20);
+	}
+	return hold_back && s3_softsim_hold_keep();
 }
 
 int s3_softsim_hold_first(const uint8_t **pdu)
@@ -102,7 +171,8 @@ int s3_softsim_hold_first(const uint8_t **pdu)
 		if (rc < 0) return rc;
 		hold_started = true;
 		up->held = true;	/* hold mode: the DL watch past the first reply, the open-SDU NACK */
-		h->up(h->arg, up->ue_ip, up->dns_ip);
+		if (!hold_told) h->up(h->arg, up->ue_ip, up->dns_ip);
+		hold_told = true;
 		return -EAGAIN;
 	}
 	const size_t n = hold_take(hold_slot[0]);
@@ -122,9 +192,50 @@ int s3_softsim_hold_next(unsigned k)
 				 slot + S3_LTE_PDCP_DRB_HEADER, n, k);
 }
 
+void s3_softsim_texts(void (*in)(void *arg, const char *from, const char *text), void (*done)(void *arg, bool ok), void *arg)
+{
+	texts.in = in;
+	texts.done = done;
+	texts.arg = arg;
+	s3_lte_texts = in ? &texts : NULL;
+}
+
+int s3_softsim_text_put(const char *number, const char *text)
+{
+	if (!s3_lte_texts) return -ENOTSUP;
+	if (texts.size) return -EBUSY;
+	const size_t n = nr_text_write(false, 0, ++texts.ref, "0", number, text, texts.cp, sizeof(texts.cp));
+	__atomic_store_n(&texts.size, (uint8_t)n, __ATOMIC_RELEASE);
+	return n ? 0 : -EINVAL;
+}
+
+bool s3_softsim_texts_on(void)
+{
+	return s3_lte_texts && hold_started && (session()->bearer.flags & S3_LTE_BEARER_TEXTS);
+}
+
+bool s3_softsim_text_due(void)
+{
+	if (!hold_started || !text_waits()) return false;
+	if (texts.sent && sdr_cycles64() - text_at > text_wait_s * 1000000ULL * cycles_per_us) text_failed(), text_silent = true;
+	return texts.size && !texts.sent;
+}
+
+int s3_softsim_text(uint8_t *out, size_t capacity)
+{
+	if (!s3_softsim_text_due()) return 0;
+	texts.sent = true;
+	text_at = sdr_cycles64();
+	uint8_t srb;	/* 1: session()'s srb2_tx */
+	return s3_lte_srb1_text(session(), texts.cp, texts.size, &srb, out, capacity);
+}
+
 int s3_softsim_udp_rx_mac(const uint8_t *mac, size_t size, unsigned delta)
 {
-	return s3_lte_up_rx_mac(&up_state, &session()->as, mac, size, delta);
+	const uint16_t was = up_state.rx.pdus;
+	const int rc = s3_lte_up_rx_mac(&up_state, &session()->as, mac, size, delta);
+	if (up_state.rx.pdus != was) hold_at = sdr_cycles64(), hold_asked = false;
+	return rc;
 }
 
 struct s3_lte_up *s3_softsim_udp(void)
@@ -172,6 +283,8 @@ int s3_softsim_answer_srb1(uint8_t *pdcp, size_t size, struct s3_lte_srb1_event 
 	int rc = s3_lte_srb1_answer(session(), &loaded_profile, &sqn_state.sequence, pdcp, size,
 				    ev, msg, auth, out, capacity);
 	sqn_state.check = sqn_check();
+	if (msg->type == S3_LTE_EMM_SERVICE_REJECT) session()->bearer.flags = 0;	/* attach anew */
+	if (*auth == S3_LTE_NAS_TEXT) hold_idle = 0;	/* a link in use, as with a packet */
 	return rc;
 }
 
@@ -192,17 +305,33 @@ const struct s3_lte_ded *s3_softsim_ded(void)
 	return s->ded.n ? &s->ded : NULL;
 }
 
+void s3_softsim_msg3(uint8_t ccch[ESP_SDR_MSG3_CCCH_BYTES])
+{
+	uint8_t id[5];
+	sdr_random_fill(id, sizeof(id));
+	esp_sdr_msg3_request(ccch, hold_back ? session()->bearer.tmsi : id);
+	if (!hold_back) return;
+	ccch[0] &= (uint8_t)~0x10U;	/* ue-Identity: s-TMSI, as long as the random value */
+	ccch[5] = (ccch[5] & 0xf0U) | 4U << 1;	/* establishmentCause: mo-Data */
+}
+
+bool s3_softsim_back(void) { return hold_back; }
+
 int s3_softsim_prepare_attach(uint8_t transaction, uint8_t *out, size_t capacity)
 {
 	if (!loaded_profile.imsi[0]) return -ENODATA;
+	if (hold_back) {
+		s3_lte_srb1_session_back(session());
+		return s3_lte_service_srb1(nas_sec(), transaction, out, capacity);
+	}
 	/* A new attach: no security context, PDCP COUNTs from the start. */
 	s3_lte_srb1_session_start(session());
 	ss_memzero(&up_state, sizeof(up_state));
-	hold_started = false;	/* hold mode: this try's bearer tells the link up again */
+	hold_started = hold_told = hold_again = false;	/* hold mode: this try's bearer tells the link up again */
 	const struct s3_lte_attach_request request = {
 		.imsi = loaded_profile.imsi, .transaction = transaction, .plmn_index = 1,
 		.eea_algorithms = S3_LTE_NAS_UE_EEA, .eia_algorithms = S3_LTE_NAS_UE_EIA,
-		.pdn_pco = true,
+		.pdn_pco = true, .texts = s3_lte_texts != NULL,
 	};
 	return s3_lte_attach_srb1(&request, out, capacity);
 }

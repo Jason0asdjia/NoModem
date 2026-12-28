@@ -8,11 +8,20 @@
 
 int lte_regs_make(int pci, int nprb, int phich_res, bool phich_ext, struct lte_regs *out)
 {
+	return lte_regs_make_m(pci, nprb, phich_res, phich_ext, 1, out);
+}
+
+/* phich_m: 36.211 table 6.9-1's m_i, the PHICH groups of this subframe over N_group (FDD: 1; TDD: 0, 1 or 2 by the
+ * UL/DL configuration). The mapping units then run 0 .. m_i N_group - 1 through the same formula (6.9.3). */
+int lte_regs_make_m(int pci, int nprb, int phich_res, bool phich_ext, int phich_m, struct lte_regs *out)
+{
 	static const uint8_t perm[32] = {1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31,
 					 0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30};
 	static const uint8_t ng[4][2] = {{1, 6}, {1, 2}, {1, 1}, {2, 1}}; /* Ng = 1/6, 1/2, 1, 2 */
 	const int nsc = 12 * nprb, nregs = 8 * nprb;
-	if (pci < 0 || pci > 503 || nprb < 6 || nprb > 100 || phich_res < 0 || phich_res > 3) return -1;
+	if (pci < 0 || pci > 503 || nprb < 6 || nprb > 100 || phich_res < 0 || phich_res > 3 || phich_m < 0 ||
+	    phich_m > 2)
+		return -1;
 	/* Work: the REGs, their use, the free ones per symbol, a CFI's list (~6 KB at 100 PRB). */
 	uint16_t *reg = malloc(sizeof(uint16_t) * (size_t)(nregs + 3 * 3 * nprb + nregs));
 	bool *used = calloc((size_t)nregs, sizeof(bool));
@@ -44,7 +53,8 @@ int lte_regs_make(int pci, int nprb, int phich_res, bool phich_ext, struct lte_r
 	for (int r = 0; r < n; r++) {
 		if (!used[r]) list[reg[r] / nsc][count[reg[r] / nsc]++] = (uint16_t)r;
 	}
-	out->phich_groups = (uint8_t)((ng[phich_res][0] * nprb + 8 * ng[phich_res][1] - 1) / (8 * ng[phich_res][1]));
+	out->phich_groups = (uint8_t)(phich_m * ((ng[phich_res][0] * nprb + 8 * ng[phich_res][1] - 1) /
+						 (8 * ng[phich_res][1])));
 	for (int m = 0; m < out->phich_groups; m++) {
 		for (int i = 0; i < 3; i++) {
 			const int l = phich_ext ? i : 0, nl = count[l], r = list[l][(pci * nl / count[0] + m + i * nl / 3) % nl];

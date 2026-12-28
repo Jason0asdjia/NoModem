@@ -21,7 +21,8 @@
 enum { TOWER_HOST_MTU = S3_LTE_RLC_SDU_BYTES - 2 };
 
 /* on: the PC forwards. up: a phone's packet for the PC. down: a packet from the PC for the phone with address ue, into
- * ip; its size, 0 for none. Call it every frame or so while the phone has nothing else to get. */
+ * ip; its size, 0 for none. Call it every frame or so while the phone has nothing else to get. capacity 0: nothing is asked
+ * for, only what has come is read (what is typed, too). */
 bool tower_host_on(void);
 void tower_host_up(const uint8_t *ip, size_t size);
 size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity);

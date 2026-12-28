@@ -10,8 +10,8 @@ out=$here/build
 mkdir -p "$out"
 sizes=$(sed -n 's/^target_compile_definitions(.* PUBLIC \(.*\) \(.*\))$/-D\1 -D\2/p' "$core/CMakeLists.txt")	# As in the firmware
 flags="-O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-pointer-sign -Wno-unused-function -fno-strict-aliasing \
- -DCONFIG_USE_SYSTEM_HEAP -DS3_LTE_NAS_APN=\"phone\" -I$here -I$core -I$ue -I$sec/include -I$uicc/include -I$ss -I$ss/milenage -I$ss/crypto"
-srcs="$core/tower_core.c $core/tower_dl.c $sec/s3_lte_sec.c $ss/crypto/aes-internal.c $ss/crypto/aes-internal-enc.c \
+ -DCONFIG_USE_SYSTEM_HEAP -DS3_LTE_NAS_APN=\"phone\" -I$here -I$core -I$ue -I$sec/include -I$repo/components/common/sms/include -I$uicc/include -I$ss -I$ss/milenage -I$ss/crypto"
+srcs="$repo/components/common/sms/sms.c $core/tower_core.c $core/tower_dl.c $sec/s3_lte_sec.c $ss/crypto/aes-internal.c $ss/crypto/aes-internal-enc.c \
  $ss/milenage/milenage.c $ss/milenage/milenage_usim.c"
 phone="$core/tower_attach.c $ue/s3_lte_attach.c $ue/s3_lte_dl.c $ue/s3_lte_nas.c $ue/s3_lte_up.c $ue/s3_softsim.c $uicc/utils/ss_profile.c"
 rc=0

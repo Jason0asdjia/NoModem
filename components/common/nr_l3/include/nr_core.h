@@ -20,12 +20,6 @@ struct nr_sub {
 	uint8_t pages;			/* how often in a row */
 };
 
-/* The text message that waits for a card's phone, as it will go out. */
-struct nr_box {
-	char number[21];		/* the card's phone number, set by the owner */
-	uint8_t size, cp[190];
-};
-
 enum nr_core_state {
 	NR_CORE_FREE,
 	NR_CORE_MSG4,		/* Msg3 is here: send Msg4 */

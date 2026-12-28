@@ -100,6 +100,22 @@ int esp_sdr_rx_capture_ring_at(enum esp_sdr_rate rate, enum esp_sdr_rate then, c
 			       uint64_t at_cycle, uint32_t max_wait_us, esp_sdr_rx_ring_fn_t fn, void *user,
 			       struct esp_sdr_rx_ring *ring);
 
+/** A capture without holes and without end, read while it runs: the engine changes between the ring's two banks every ESP_SDR_RX_STREAM_RUN
+ * samples, and after each change @p fn gets what it wrote into the bank it left: @p count words, then @p more_count words (the bank's
+ * end and beginning), in time order; sample 0 is the first word of the first call. Interrupts are locked on the calling core from the
+ * start to the end. @p fn must return before the calling core's cycle count @p until: the next change may be at most
+ * ESP_SDR_RX_STREAM_LATE samples late (-EIO: samples were lost). true from @p fn: enough (0). @p t0: the cycle count just before the
+ * engine started. 0, -EINVAL, -EAGAIN, -EIO, -ETIMEDOUT (the engine stands still). */
+#define ESP_SDR_RX_STREAM_RUN 8192U
+#define ESP_SDR_RX_STREAM_LATE 256U
+typedef bool (*esp_sdr_rx_stream_fn_t)(void *user, const uint32_t *words, uint32_t count, const uint32_t *more, uint32_t more_count, uint32_t until);
+int esp_sdr_rx_stream(enum esp_sdr_rate rate, uint64_t *t0, esp_sdr_rx_stream_fn_t fn, void *user);
+/** The stream's sleep: after @p fn has returned the calling core halts with its interrupts open, and its timer 1 (the core's own compare
+ * register 1, interrupt level 3) wakes it @p lead_us before the next change is due; from there on it polls with interrupts locked as
+ * without this. 0 (the start value): no halt, interrupts locked throughout. An interrupt or a task that keeps the core beyond the change
+ * loses samples (-EIO from the stream). To be called on the core that runs the stream. 0, -EIO (the interrupt is not to be had). */
+int esp_sdr_rx_stream_sleep(uint32_t lead_us);
+
 /** Copy @p count words of @p span from sample @p from into @p out (fewer when the span ends). */
 void esp_sdr_rx_span_copy(const struct esp_sdr_rx_span *span, size_t from, size_t count,
 			  uint32_t *out);

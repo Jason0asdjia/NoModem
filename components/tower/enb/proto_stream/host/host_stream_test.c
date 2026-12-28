@@ -37,6 +37,8 @@ static void test_free(void *v)
 #include "../../enb_fill.c"
 #undef malloc
 #undef free
+#include "enb_msg4.h"
+#include "rx_host.h"
 
 /* ---- stand-ins for the S3 pieces enb_stream.c links against ---------------------------------------------- */
 
@@ -169,14 +171,6 @@ static int run_mode(const char *name, unsigned mask)
 		c0.more = g_more0;
 		c5.more = g_more5;
 		const float p0 = sf_peak(&cell, 0, enb_beacon_provider, &c0), p5 = sf_peak(&cell, 5, enb_beacon_provider, &c5);
-		float pc = 1e-9f;
-		for (int f = 1; f < 10; f++)
-			if (f != 5 && g_own[f]) {
-				struct enb_fill cf;
-				if (enb_fill_ctx(&cf, &cell, f) != 0) return 1;
-				const float pk = sf_peak(&cell, f, enb_fill_provider, &cf);
-				if (pk > pc) pc = pk;
-			}
 		const struct st_sf *k0 = g_sf[0], *k5 = g_sf[5];
 		g_sf[0] = g_own[0];
 		g_sf[5] = g_own[5];
@@ -193,7 +187,7 @@ static int run_mode(const char *name, unsigned mask)
 				if (enb_fill_ctx(&cf, &cell, f) != 0) return 1;
 				const struct st_sf *kf = g_sf[f];
 				g_sf[f] = g_own[f];
-				const int bf = check_runs(&cell, f, enb_fill_provider, &cf, ST_Q_PEAK / pc, ENB_STREAM_CRS_PIECES);
+				const int bf = check_runs(&cell, f, enb_fill_provider, &cf, ST_Q_PEAK / p5, ENB_STREAM_CRS_PIECES);
 				g_sf[f] = kf;
 				printf(", sf%d %d", f, bf);
 				fails += bf != 0;
@@ -247,6 +241,53 @@ static int run_mode(const char *name, unsigned mask)
 	return fails;
 }
 
+/* A page's subframe 9 as it goes out, through the air (5 dB) into our phone's decoder of common channels. That one knows no P-RNTI,
+ * so the same subframe is made for an RA-RNTI and the SI-RNTI: everything but the number is the page's. Then the ordinary one. */
+static int run_page(void)
+{
+	const struct enb_cell c = {.pci = ENB_PCI, .peak = 300};
+	static struct enb_page page;
+	static struct enb_pbch_live lv;
+	static uint8_t work[ENB_CTRL_WORK] __attribute__((aligned(16)));
+	static const uint8_t msg[ENB_PAGE_TBS / 8] = {0x40, 0, 0x1c, 0, 0, 0, 0x10};
+	uint8_t got[64];
+	int bad = 0, heard[3] = {0};
+	enum { tries = 20 };
+	enb_stream_set_sf5_live(ENB_MSG4_LIVE_L0, ENB_MSG4_LIVE_N, ENB_MSG4_LIVE_MASK);
+	if (rx_init() != 0 || enb_stream_build(&c, 0x200, 0) != 0 || !g_page) return 1;
+	for (int k = 1; k < g_page->n; k++) bad += g_page->run[k].first != g_page->run[k - 1].first + g_page->run[k - 1].count;
+	int16_t lut[16];
+	for (unsigned v = 0; v < 16; v++) lut[v] = (int16_t)((int32_t)(g_page->lut[v] << 22) >> 22);
+	/* the overlay's gain, peak / top, by the stored CRS: its table's 7 is ST_Q_PEAK / g_mult5 of the grid's unit */
+	const float gain = (float)lut[ST_Q_PEAK] * g_mult5 / (float)(ST_Q_PEAK);
+	bad += enb_live_init(&lv, ENB_MSG4_LIVE_L0, ENB_MSG4_LIVE_N, ENB_MSG4_LIVE_MASK, ENB_PCI, gain) != 0;
+	snr_db = 5;
+	for (int kind = 0; kind < 3; kind++) {
+		page.dl = (struct enb_dl1a){.pci = ENB_PCI, .sf = 9, .g = ENB_PAGE_GRANT};
+		page.dl.g.rnti = kind == 1 ? 0xffff : 2;
+		bad += enb_dl1a_pdsch(&page.dl, msg, ENB_PAGE_TBS, work) || enb_live_set(&lv, enb_page_band, &page, work) || enb_stream_ctrl(9, &page.dl.g, work);
+		runs_dense(kind == 2 ? g_own[9] : g_page, dense);
+		if (kind == 2) unstore(dense, (float)lut[ST_Q_PEAK]);
+		else overlay(&lv, dense, lut, ENB_SF_OUT - 2 * ENB_ST_SYM_WORDS);
+		for (seed = 1; seed <= tries; seed++) {
+			capture(RX_WORDS);
+			esp_sdr_dl_set_cfo((float)cfo_hz);
+			const int n = kind == 1 ? esp_sdr_si_from_capture(words, RX_WORDS, START_TOLD, 9, got, sizeof(got))
+						: esp_sdr_rar_from_ra_capture(words, RX_WORDS, START_TOLD, 9, 2, got, sizeof(got));
+			heard[kind] += n >= (int)sizeof(msg) && !memcmp(got, msg, sizeof(msg));
+		}
+	}
+	enb_pbch_live_free(&lv);
+	printf("== a page: %d of %d heard, as system information %d, without one %d; %d faults\n", heard[0], tries, heard[1], heard[2], bad);
+	enb_stream_page_frame(7);
+	bad += !sf_page(79) || sf_page(89) || sf_tx(80) || !sf_tx(70) || !sf_tx(90) || !sf_tx(79);
+	enb_stream_page_frame(UINT32_MAX);
+	bad += sf_page(79) || !sf_tx(80);
+	enb_stream_free();
+	enb_stream_set_sf5_live(0, 0, 0);
+	return bad || heard[0] != tries || heard[1] != tries || heard[2] != 0;
+}
+
 int main(void)
 {
 	int fails = 0;
@@ -273,6 +314,7 @@ int main(void)
 	enb_stream_set_sf5_live(0, 0, 0);
 
 	fails += run_mode("CRS (all eight)", 0x3deU);
+	fails += run_page();
 	printf(fails ? "FAIL\n" : "PASS\n");
 	return fails != 0;
 }

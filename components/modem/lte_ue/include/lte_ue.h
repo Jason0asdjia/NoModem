@@ -134,10 +134,12 @@ const char *lte_ue_err_text(lte_ue_err_t err);
  * lte_ue_hold: a held link carrying IPv4 packets each way (lte_netif puts lwIP on top).
  * Signs in, then keeps the link until keep says no, a packet is lost for good or the tower is gone. Blocks on the radio task; callbacks run there between radio passes: keep them
  * short and never block.
- *  - up: the bearer is up: our IPv4 address and DNS server (once per try that reaches a bearer).
+ *  - up: the bearer is up: our IPv4 address and DNS server (once: a link that ends comes back with the next packet and keeps them).
  *  - next_ul: copy the next uplink packet into buf (at most capacity) and return its length, 0 none.
  *  - dl: one downlink packet (bytes valid only during the call).
  *  - keep (optional): false ends the link at the next listen pass.
+ *  - text_in (optional): the sign-in then asks for text messages too; one came, from this number.
+ *  - text_done (with text_in): the network has the text of lte_ue_send_text (ok), or it did not go through.
  */
 enum {
 	/* largest uplink IPv4 packet: two in flight must fit the resend record (40 AMD PDUs, 8-bit offsets) */
@@ -150,12 +152,19 @@ struct lte_ue_hold {
 	void (*dl)(void *arg, const uint8_t *ip, size_t size);
 	bool (*keep)(void *arg);
 	void *arg;
+	void (*text_in)(void *arg, const char *from, const char *text);
+	void (*text_done)(void *arg, bool ok);
 };
 
 /* Sign in and hold the link. Returns LTE_UE_OK once a bearer was up, else the sign-in's error;
  * LTE_UE_ERR_NOT_CONFIRMED when the tower never confirmed the Attach Complete (sign in again). Checked first:
  * INVALID_ARGUMENT, NO_SIM, TOWER_NOT_SUPPORTED, RADIO_BUSY. */
 lte_ue_err_t lte_ue_hold(lte_ue_t *ue, const struct lte_ue_tower *tower, const struct lte_ue_hold *hold);
+
+/* A text message, at most 160 letters (a to z, digits, the usual signs; others become '?'), number "+15550100" or
+ * "15550100". From any task, copied, one at a time; it goes on the held link, or on the next one. Then text_done.
+ * INVALID_ARGUMENT (too long, or no hold with text_in has begun yet), RADIO_BUSY (the last one is not done). */
+lte_ue_err_t lte_ue_send_text(const char *number, const char *text);
 
 #ifdef __cplusplus
 }

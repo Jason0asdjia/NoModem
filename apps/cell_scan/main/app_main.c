@@ -80,7 +80,8 @@ static void cmd_scan(char **w, int n)
 			return;
 		}
 		if (!scan_band_range(band, r[0])) {
-			P("scan: band %ld is not an FDD band this radio reaches\n", band);
+			P("scan: band %ld is out of this radio's reach or not in the list; a range works too, e.g. scan 2496 2690\n",
+			  band);
 			return;
 		}
 		ranges = (const int32_t (*)[2])r, count = 1;

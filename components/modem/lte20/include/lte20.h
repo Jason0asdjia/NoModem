@@ -57,6 +57,11 @@ unsigned lte20_ul_mhz(unsigned band, unsigned dl_mhz);
  * and duration, and its width: 75 (15 MHz) or 100 PRB, on the same 30.72 MS/s grid. Makes its REG tables. The
  * other builds make theirs in lte20_rx_sync(). 0, -EINVAL, -ENOTSUP, -ENOMEM. */
 int lte20_cell_set(int pci, int ports, int phich_res, bool phich_ext, int nprb);
+/* After lte20_cell_set() (which makes the cell FDD): a TDD cell (normal CP) whose subframes to decode carry phich_m x
+ * N_group PHICH groups (36.211 table 6.9-1's m_i: 0, 1 or 2 by the UL/DL configuration; subframe 5 is 2 in
+ * configuration 0, 1 in 6, else 0). TDD changes the DCI 0/1A size (+3 bits) and fields, and where the PSS/SSS are.
+ * lte20_cell_set_tdd(false, 1) goes back to FDD. 0 or -EINVAL. */
+int lte20_cell_set_tdd(bool tdd, int phich_m);
 
 /* One-time tables (FFT twiddles, bin map) and the work buffers: about 50 KB of heap, in blocks of 8 KB at most. 0 or -ENOMEM. */
 int lte20_init(void);

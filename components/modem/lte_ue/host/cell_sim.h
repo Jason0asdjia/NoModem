@@ -40,9 +40,21 @@ static struct config {
 	bool shy;		/* mhz20: no uplink grant beside the timing commands (the phone re-joins every ~2 s); an unanswered poll is no end */
 	bool deaf_signin;	/* mhz20: the timer runs out during the sign-in too, after one uplink block in ten: silence until a knock */
 	unsigned false_ack;	/* mhz20: % of the uplink's data blocks the cell acknowledges and does not have */
+	bool lab;		/* mhz20: as the lab's 20 MHz cell was seen to do. Grants of 1 to 3 blocks, one every 50 ms while the phone's last report says it
+				 * has data; a request heard in 4 of 10, its place given anew after every knock; one knock in 7 and one access in 10
+				 * unanswered; the core's word after 0.1 to 0.3 s; a block whose PUSCH, four subframes on, says NACK comes again
+				 * without its size (MCS 29 to 31); the bearer's packet comes again when a STATUS names it, polled for by its first
+				 * byte every 100 ms, 30 times: then the bearer is dead; and the phone's own cell search takes its time */
+	unsigned deaf_kept;	/* mhz20: once, from this long (ms) after the first link's start, no Msg3 is heard until the phone has searched the cell */
+	unsigned refuses;	/* mhz20: once, for 8 s from then on, an RRCConnectionReject (2 s) instead of the setup */
+	unsigned every;		/* mhz20: a packet this often (ms), given up after 10 s, 24 of them */
 	unsigned noisy;		/* mhz20: % of the control captures of idle subframes whose noise passes for a timing measure */
 	bool no_regrant;	/* mhz20: after a NACK no new grant: the block is expected 8 ms on in the same place (36.321 5.4.2.2), as
 				 * phone10_sim's normal cell does; and a missing PUSCH is a NACK */
+	bool texts;		/* text messages both ways, then done */
+	unsigned quiet;		/* mhz20: the cell releases a connection this long (ms) after its last user data */
+	unsigned drop;		/* mhz20: this long (ms) after the first link's start the connection is gone, without a word */
+	unsigned stuck;		/* mhz20: a third of the connections lose their bearer at the cell this long (ms) after their start: its data goes nowhere */
 } cfg;
 
 /* What the child reports. */
@@ -51,6 +63,7 @@ struct result { bool attached, answered; unsigned packets, link_s, reused, tries
 	unsigned stuck, astray;	/* mhz20: links with 15 s and more without an answer; preambles at a wrong frequency */
 	unsigned grants, seen[8], links, broken;	/* mhz20: uplink grants; enum seen; links with an address; wrong bytes */
 	unsigned blind_tx;	/* mhz20: transmissions while the phone's cell is not there */
+	unsigned wait[40];	/* mhz20: ms from a packet's birth to its answer */
 	unsigned ta_sent, ta_acked, ta_dead, acks, blind, false_ack, link_ms; };
 static struct result *res;
 static bool verbose;
@@ -112,6 +125,7 @@ static void spend(double us) { now += us * 240.0; }
 static void cpu(double us) { spend(us * cfg.cost * (0.9 + 0.2 * drand48())); }
 uint64_t sdr_cycles64(void) { now += 30; return (uint64_t)now; }
 void sdr_sleep_us(uint32_t us) { spend(us + 20); }
+void sdr_sleep_ms(uint32_t ms) { sdr_sleep_us(ms * 1000U); }
 void sdr_random_fill(void *buf, size_t len) { for (size_t i = 0; i < len; i++) ((uint8_t *)buf)[i] = (uint8_t)lrand48(); }
 static bool lost(void) { return (unsigned)(lrand48() % 100) < cfg.loss; }
 
@@ -124,6 +138,7 @@ struct air {	/* what subframe n carried */
 	uint8_t mac[TOWER_CONN_BIG], size, ndi, pid;
 	bool pdsch;
 	bool order;		/* mhz20: a PDCCH order */
+	bool rep;		/* mhz20: the block again after a NACK: no size */
 };
 static struct air air[NAIR];
 static struct { long n; int kind; struct esp_sdr_pusch_allocation a; uint8_t mac[200]; size_t size; int resource, rb; double off, cfo; } burst;
@@ -131,10 +146,11 @@ enum { b_none, b_prach, b_msg3, b_pusch, b_sr, b_ack };
 
 static struct tower_link link_;
 static bool ended(void);
-static const struct tower_net net = {
+static struct tower_ue known;
+static struct tower_net net = {
 	.plmn = {0x00, 0xf1, 0x10},
 	.ue_ip = {10, 45, 0, 2}, .ip = {10, 45, 0, 1}, .tac = {0, 1}, .mme = {0, 1, 1}, .tmsi = {0xc0, 0, 0, 1},
-	.t3412 = 0xe0, .cipher = true, .apn = "\3lab", .host = "\5tower\3lab",
+	.t3412 = 0xe0, .cipher = true, .apn = "\3lab", .host = "\5tower\3lab", .ues = &known,
 };
 static struct tower_sub sub = {.key = {1, 2, 3}, .opc = {4, 5, 6}, .amf = {0x80, 0}, .sqn = 32, .imsi = "001010000000002"};
 static struct tower_conn conn = {.link = &link_, .net = &net, .subs = &sub, .count = 1};
@@ -153,6 +169,45 @@ static struct {
 	long ta_at, ta_ok;	/* normal: the command's first copy, the last ACK or Msg3 (NO: none yet) */
 	bool ta_open;		/* this command is not acknowledged yet */
 } c = {.done = -1, .rar = NO, .msg3 = NO, .msg4_from = NO, .grant = NO, .last_grant = NO, .ul_ready = NO, .ta_ok = NO};
+
+/* Text messages between the phone's application and the cell's console, one after the other each way, short and long by turns. */
+enum { texts_wanted = 4 };
+static struct nr_box box = {.number = "99910001"};
+static struct { unsigned out, in, asked, console, failed; bool busy; } sms;
+static const char *letters(unsigned k)
+{
+	static char t[161];
+	for (unsigned i = 0; i < 160; i++) t[i] = (char)('A' + (i + k) % 26);
+	t[k % 2 ? 160 : 5] = 0;
+	return t;
+}
+/* The next one; or the last one again: its report was lost with a link. */
+static void text_came(unsigned *n, bool right, const char *text)
+{
+	const bool again = *n && !strcmp(text, letters(*n - 1));
+	res->broken += !right || (!again && strcmp(text, letters(*n)));
+	*n += !again;
+}
+static void phone_text(void *arg, const char *from, const char *text) { (void)arg; text_came(&sms.in, !strcmp(from, "15550100"), text); }
+static void phone_done(void *arg, bool ok) { (void)arg; sms.busy = false; sms.out += ok; sms.failed += !ok; }
+static void console_text(void *arg, unsigned who, const char *to, const char *text) { (void)arg; text_came(&sms.console, !who && !strcmp(to, "15550100"), text); }
+static void texts_set(struct lte_ue_hold *hold)
+{
+	if (!cfg.texts) return;
+	net.post = (struct nr_post){&box, 1, "15550100", console_text, NULL};
+	hold->text_in = phone_text;
+	hold->text_done = phone_done;
+}
+/* At the application's polls. True: all are through. In a case with a release only once the phone rests: a text of ours wakes it. */
+static bool texts_go(void)
+{
+	static bool begun;
+	begun |= !(cfg.release || cfg.quiet) || (link_.state == TOWER_ATTACH_RELEASED && !lte_ue_get()->busy);
+	if (!begun) return false;
+	if (sms.asked < texts_wanted && !box.size) sms.asked += tower_text(&net, "99910001", letters(sms.asked)) == 0;
+	if (sms.out < texts_wanted && !sms.busy) sms.busy = lte_ue_send_text("15550100", letters(sms.out)) == LTE_UE_OK;
+	return sms.out == texts_wanted && sms.in == texts_wanted && sms.console == texts_wanted && !box.size;
+}
 
 /* enb_sib1.c's, without its encoders. */
 int enb_riv(int n, int rb_start, int len)
@@ -200,8 +255,8 @@ static void ta_ul(long n, int got, bool ok)
 		const struct air *a = &air[(n - 4) % NAIR];
 		res->acks++;
 		res->blind += !a->dl;
-		if (a->dl && !a->ta) c.dl_acked = true;	/* the cell does not repeat it, read or not */
-		res->false_ack += a->dl && !a->ta && !block_read();
+		if (a->dl && a->pid == 3) c.dl_acked = true;	/* the cell does not repeat it, read or not */
+		res->false_ack += a->dl && !a->ta && a->pid != 2 && a->pid != 4 && !block_read();
 		if (a->ta && c.ta_open) c.ta_open = false, c.ta_ok = n, res->ta_acked++;
 	}
 	if (c.ta_ok != NO && n > c.ta_at + 36) c.ta_at += ta_period, c.ta_open = true;
@@ -406,10 +461,12 @@ static int rar_message(unsigned first, uint8_t *out, size_t cap)
 	res->rar++;
 	return enb_rar_pdu(e, cfg.tower ? 4 : 1, NO, out, (int)cap);
 }
+static bool refusing;
 static int msg4_message(uint8_t *out)
 {
 	struct enb_rrc_setup r = {.dsr_trans_max = 64};
 	uint8_t sdu[ENB_RRC_SETUP_BYTES];
+	if (refusing) return enb_msg4_pdu(identity, (const uint8_t[]){0x40, 1 << 5}, 2, out, 19) ? 0 : 19;	/* waitTime 2 */
 	res->msg4++;
 	return enb_rrc_sr(12, 0, 10, 1, &r) != 0 || enb_rrc_setup_message(&r, sdu) < 0 ||
 	       enb_msg4_pdu(identity, sdu, ENB_RRC_SETUP_BYTES, out, 19) != 0 ? 0 : 19;
@@ -468,13 +525,13 @@ int esp_sdr_pucch1a_stage(const struct esp_sdr_pucch1a_config *p, bool ack, floa
 {
 	(void)counts;
 	st.hz = hz;
-	st.kind = ack ? b_ack : p->resource == sr_resource && p->subframe == sr_sf && p->pci == cell_pci ? b_sr : b_none;
+	st.kind = ack ? b_ack : p->resource == sr_resource && (sr_sf > 9 || p->subframe == sr_sf) && p->pci == cell_pci ? b_sr : b_none;
 	spend(ack ? 2600 : sync_words ? 4700 : 4000);
 	return 0;
 }
 int esp_sdr_pusch_block_size(const struct esp_sdr_pusch_allocation *a)
 {
-	return a->rb_count == 1 && a->mcs == 0 ? 2 : a->rb_count == 3 && a->mcs == 0 ? 7 : a->rb_count == 3 && a->mcs == 2 ? 18 :
+	return a->rb_count == 1 && a->mcs == 0 ? 2 : a->rb_count == 2 && a->mcs == 0 ? 4 : a->rb_count == 3 && a->mcs == 0 ? 7 : a->rb_count == 3 && a->mcs == 2 ? 18 :
 	       a->rb_count == 8 && a->mcs == 10 ? 173 : a->rb_count == 8 && a->mcs == 4 ? 69 :
 	       a->rb_count == 8 && a->mcs == 2 ? 41 : a->rb_count == 3 && a->mcs == 5 ? 28 : -EINVAL;
 }

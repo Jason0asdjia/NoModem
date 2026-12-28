@@ -23,9 +23,12 @@ static bool has_crs(int l)
 }
 
 /* PSS/SSS (symbols 5, 6 of subframes 0 and 5) and PBCH (symbols 7..10 of subframe 0) take the
- * centre 6 PRB. */
+ * centre 6 PRB. TDD: the SSS is symbol 13 of subframes 0 and 5, the PSS symbol 2 of subframes 1 and 6. */
 static bool centre_reserved(unsigned sf, int l)
 {
+	if (l20_tdd)
+		return ((sf == 0U || sf == 5U) && l == 13) || ((sf == 1U || sf == 6U) && l == 2) ||
+		       (sf == 0U && l >= 7 && l <= 10);
 	return (sf == 0U || sf == 5U) && ((l >= 5 && l <= 6) || (sf == 0U && l >= 7 && l <= 10));
 }
 

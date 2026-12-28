@@ -284,6 +284,9 @@ struct lte_ue_hold;
 void s3_softsim_hold_set(const struct lte_ue_hold *hold);
 /* Hold mode: the link is still wanted (no hold, or no keep callback: true). */
 bool s3_softsim_hold_keep(void);
+/* After a link or a try for one: true when the next one goes on with this address, the phone being attached still. After a quiet
+ * link this waits for the next packet, with the radio at rest. False: the hold is done, or only a new attach can help. */
+bool s3_softsim_hold_on(void);
 
 /* s3_lte_up_rx_mac() with the session's K_UPenc; 0 when no query is out. */
 int s3_softsim_udp_rx_mac(const uint8_t *mac, size_t size, unsigned delta);

@@ -62,6 +62,13 @@ and `components/modem/nr_ue` (phone). Both work with 10 MHz: the S3's converters
 A 5G cell has no signal that is always on. So ours builds each piece of signal shortly before it is due, sends it, and listens or
 stays silent in between, all on one radio.
 
+## 3G
+
+The 3G cell (`apps/umts_cell`) and phone (`apps/umts_phone`) share `components/common/umts`: codes, coding, messages, keys and the small core
+network. 3G has no time slots of its own: all phones and the cell send at the same time and are told apart by codes. One S3 radio cannot
+do both at once, so a cell on one board falls silent for some frames, tells phones beforehand where they may knock, and hears them
+then. With a second board that only listens, the first one never has to stop: that is what a phone call needs.
+
 ## Where to look in the code
 
 | You want to | Look at |
@@ -72,4 +79,5 @@ stays silent in between, all on one radio.
 | See the 20 MHz path | `components/modem/lte_ue/lte_ue_20.c` (sign-in and link), `lte_ue_20_find.c` (the cell search), `components/modem/lte20/` |
 | See the test cell | `components/tower/enb/` (radio), `components/tower/core/` (sign-in), `apps/cell_tower/main/app_main.c` |
 | See 5G | `components/tower/nr/nr_gnb.h` (cell), `components/modem/nr_ue/include/nr_connect.h` (phone), `components/common/nr_l3/include/` (messages, link, core) |
+| See 3G | `components/tower/umts/` (cell), `components/modem/umts_ue/` (phone), `components/common/umts/include/` (messages, link, core) |
 | See the radio driver | `components/common/esp_sdr/include/esp_sdr/` |

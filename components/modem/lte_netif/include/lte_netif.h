@@ -31,6 +31,8 @@ enum lte_event {
 	LTE_EVENT_CONNECTED,	/* struct lte_event_connected */
 	LTE_EVENT_DISCONNECTED,	/* struct lte_event_disconnected */
 	LTE_EVENT_STOPPED,	/* no data */
+	LTE_EVENT_TEXT,		/* struct lte_event_text: a text message came */
+	LTE_EVENT_TEXT_DONE,	/* bool: the network has the text of lte_netif_send_text, or it did not go through */
 };
 
 /* The standard IP events of this interface, under our name. */
@@ -70,11 +72,16 @@ struct lte_event_disconnected {
 	uint32_t retry_in_ms;	/* 0: at once */
 };
 
+struct lte_event_text {
+	char from[21], text[161];
+};
+
 /* Settings */
 
 struct lte_netif_config {
 	struct lte_ue_tower tower;	/* the tower to sign in to */
 	uint8_t tx_queue;		/* uplink packets waiting at most, 0: 4 */
+	bool texts;			/* ask the network for text messages (SMS), too; false: the sign-in is for data only */
 	/* Board values: keep LTE_NETIF_CONFIG_DEFAULT's unless your board differs. */
 	bool allow_tx;			/* the radio may transmit. false: lte_netif_start refuses */
 	int8_t tx_gain;			/* transmit gain step 0..17 (17 = the S3 maximum) */
@@ -138,6 +145,11 @@ esp_err_t lte_netif_start(esp_netif_t *netif);
 /* Stop: ends the link and goes to rest; returns at once. LTE_EVENT_STOPPED follows (0.1-2 s, a sign-in under way
  * up to ~25 s). Nothing is sent to the network. */
 void lte_netif_stop(esp_netif_t *netif);
+
+/* Send a text message, at most 160 letters, to a number such as "+15550100" (lte_ue_send_text). From any task; returns
+ * at once, LTE_EVENT_TEXT_DONE follows. ESP_ERR_INVALID_ARG (too long, or the settings' texts is false),
+ * ESP_ERR_INVALID_STATE (the last one is not done). */
+esp_err_t lte_netif_send_text(const char *number, const char *text);
 
 /* Counters since create: packets each way, dropped, duplicate resends dropped, sign-ins, sign-ins with an
  * address. */

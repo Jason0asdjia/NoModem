@@ -19,10 +19,10 @@ cc -O2 -g -w -D_GNU_SOURCE -fno-strict-aliasing -ffunction-sections -Wl,--gc-sec
 for s in ${*:-20 5}; do "$o/link_test" "$s" 20; done
 # The same air under a whole sign-in: signin_test.c with the layers of nr_l3.
 l3=$c/common/nr_l3; ue=$c/modem/lte_ue; core=$c/tower/core; uicc=$c/../third_party/onomondo-uicc; ss=$uicc/src/softsim
-top="$l3/nr_ue.c $l3/nr_core.c $l3/nr_nas.c $l3/nr_rrc.c $l3/nr_link.c $l3/nr_sec.c $c/common/lte_sec/s3_lte_sec.c $core/tower_attach.c $core/tower_core.c $core/tower_dl.c
+top="$l3/nr_ue.c $l3/nr_core.c $l3/nr_nas.c $c/common/sms/sms.c $l3/nr_rrc.c $l3/nr_link.c $l3/nr_sec.c $c/common/lte_sec/s3_lte_sec.c $core/tower_attach.c $core/tower_core.c $core/tower_dl.c
  $ue/s3_softsim.c $ue/s3_lte_dl.c $uicc/utils/ss_profile.c $ss/milenage/milenage.c $ss/milenage/milenage_usim.c $ss/crypto/aes-internal.c $ss/crypto/aes-internal-enc.c"
 rm -f "$o/signin_test" "$o"/top/*; mkdir -p "$o/top"
-also="-I$l3/include -I$c/common/lte_sec/include -I$ue -I$core -I$uicc/include -I$ss"
+also="-I$l3/include -I$c/common/sms/include -I$c/common/lte_sec/include -I$ue -I$core -I$uicc/include -I$ss"
 # shellcheck disable=SC2086
 (cd "$o/top" && cc -O2 -g -w -D_GNU_SOURCE -DCONFIG_USE_SYSTEM_HEAP -fno-strict-aliasing -ffunction-sections $also -I$phy -I$nr/include -c $top)
 # shellcheck disable=SC2086

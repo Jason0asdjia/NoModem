@@ -24,7 +24,7 @@ enum {
 
 /* REG entries 12 nprb * symbol + k0. The PDCCH lists of CFI 1, 2, 3 share one buffer (at most 189, 486, 783 at 100 PRB). */
 enum { regs1 = 200, regs2 = 500, regs3 = 800 };
-static uint16_t phich_regs[25][3];
+static uint16_t phich_regs[50][3]; /* 25 groups at 100 PRB, Ng = 2; twice that in a TDD subframe with m_i = 2 */
 #if CONFIG_LTE_PHY_ANY_CELL
 struct lte_regs l20_regs = {.phich = phich_regs, .cap = regs3}; /* pdcch: lte20_cell_set() */
 #else
@@ -32,12 +32,31 @@ static uint16_t pdcch_regs[regs1 + regs2 + regs3];
 struct lte_regs l20_regs = {.phich = phich_regs, .pdcch = {pdcch_regs, pdcch_regs + regs1, pdcch_regs + regs1 + regs2},
 			    .cap = regs3};
 #endif
-/* DCI 0/1A bits: 28 at 100 PRB, 27 at 75 (none of 36.212's ambiguous sizes). */
-#define dci_bits (15 + L20_RIV_BITS)
+/* DCI 0/1A bits: 28 at 100 PRB, 27 at 75 (none of 36.212's ambiguous sizes). TDD: 3 more (HARQ process 4 bits, not
+ * 3, and the 2-bit DAI; reserved for SI-RNTI but sent): 31 and 30, not ambiguous either. */
+#define dci_bits (15 + L20_RIV_BITS + (l20_tdd ? 3 : 0))
+
+bool l20_tdd;
 
 #if CONFIG_LTE_PHY_ANY_CELL
+static struct {
+	int pci, phich_res;
+	bool phich_ext;
+} l20_cell_args;
+
+int lte20_cell_set_tdd(bool tdd, int phich_m)
+{
+	if (l20_regs.pdcch[0] == NULL || (!tdd && phich_m != 1)) return -EINVAL;
+	if (lte_regs_make_m(l20_cell_args.pci, l20_nprb, l20_cell_args.phich_res, l20_cell_args.phich_ext, phich_m,
+			    &l20_regs) != 0)
+		return -EINVAL;
+	l20_tdd = tdd;
+	return 0;
+}
+
 int lte20_cell_set(int pci, int ports, int phich_res, bool phich_ext, int nprb)
 {
+	l20_tdd = false;
 	if (nprb != 75 && nprb != 100) return -ENOTSUP;
 	const int ret = lte20_init(); /* the bin map follows the width */
 
@@ -50,6 +69,7 @@ int lte20_cell_set(int pci, int ports, int phich_res, bool phich_ext, int nprb)
 	}
 	l20_regs.ports = (uint8_t)ports;
 	if (lte_regs_make(pci, nprb, phich_res, phich_ext, &l20_regs) != 0) return -EINVAL;
+	l20_cell_args.pci = pci, l20_cell_args.phich_res = phich_res, l20_cell_args.phich_ext = phich_ext;
 	l20_nprb = nprb;
 	l20_bins();
 	lte20_carrier.pci = (uint16_t)pci;
@@ -139,6 +159,7 @@ static int pcfich(const struct l20_control_state *cs, unsigned sf, float *qualit
 static int phich(const struct l20_control_state *cs, unsigned sf, unsigned prb, unsigned dmrs)
 {
 	/* 36.211 6.9: group and sequence from the PUSCH's lowest PRB and DMRS shift (FDD). */
+	if (l20_regs.phich_groups == 0) return -1; /* a TDD subframe without PHICH (m_i = 0) */
 	const unsigned groups = l20_regs.phich_groups, group = (prb + dmrs) % groups;
 	const unsigned seq = (prb / groups + dmrs) % 8U;
 	static const int8_t walsh[4][4] = {{1, 1, 1, 1}, {1, -1, 1, -1}, {1, 1, -1, -1}, {1, -1, -1, 1}};
@@ -183,27 +204,19 @@ static void rate_order(int d, uint8_t *order)
 /* Tail-biting Viterbi: rate 1/3, constraint length 7, generators 133, 171, 165 */
 
 static uint8_t vit_out[64]; /* the 3 coded bits of (state, input 0); input 1 flips all three */
-/* Per butterfly j: the sign of each received value in the branch metric of (2 j, input 0); the other three
- * branches are -, -, + that. [k][i][lane]: butterfly 8 k + lane, received value i. */
-static int16_t vit_sign[4][3][8] __attribute__((aligned(16)));
 
 static void vit_init(void)
 {
 	static const uint8_t gen[3] = {0133, 0171, 0165};
 
-	if (vit_sign[0][0][0] != 0) return;
+	if (vit_out[1] != 0) return;
 	for (unsigned s = 0; s < 64; s++) {
 		unsigned out = 0;
 
 		for (int g = 0; g < 3; g++) out = (out << 1) | (unsigned)__builtin_parity(s & gen[g]);
 		vit_out[s] = (uint8_t)out;
 	}
-	for (int j = 0; j < 32; j++) {
-		for (int i = 0; i < 3; i++) vit_sign[j / 8][i][j % 8] = (vit_out[2 * j] >> (2 - i)) & 1U ? -1 : 1;
-	}
 }
-
-void l20_vit_pie(int16_t *m, const int16_t *y, int steps, uint8_t *trace, const int16_t *sign, int16_t *tmp);
 
 /* The longest word (format 2, 67 bits) runs one more step at the end: the kernel takes even counts. */
 enum { vit_wrap = 24, vit_steps = dci_max + 2 * vit_wrap + 1 };
@@ -226,7 +239,7 @@ static __attribute__((noinline)) void viterbi(const int16_t *soft, int d, uint8_
 	for (int done = 0; done < steps;) {
 		const int n = MIN(16, steps - done);
 
-		l20_vit_pie(metric, y + 3 * done, n, trace + 64 * done, vit_sign[0][0], tmp);
+		pie_vit_core(metric, y + 3 * done, n, trace + 64 * done, pie_vit_sign[0][0], tmp);
 		done += n;
 		const int16_t base = metric[0];
 
@@ -406,22 +419,23 @@ static bool parse_order(const uint8_t *b, struct lte20_control *out)
 	return true;
 }
 
-/* 36.212 5.3.3.1.3 at the cell's width (75 or 100 PRB), FDD. */
+/* 36.212 5.3.3.1.3 at the cell's width (75 or 100 PRB). TDD: the HARQ process has 4 bits (r below moves NDI, RV and
+ * TPC one on) and the DAI follows the TPC. */
 static bool parse_1a(const uint8_t *b, uint16_t rnti, struct lte20_dl_grant *g)
 {
 	uint32_t start, len;
-	const int r = L20_RIV_BITS;
+	const int t = l20_tdd ? 1 : 0, r = L20_RIV_BITS + t;
 
 	if (b[0] != 1U || b[1] != 0U) {
 		return false; /* format 0, or distributed */
 	}
 	memset(g, 0, sizeof(*g));
-	if (riv_to_rb(field(b + 2, r), (uint32_t)L20_NPRB, &start, &len)) return false;
+	if (riv_to_rb(field(b + 2, L20_RIV_BITS), (uint32_t)L20_NPRB, &start, &len)) return false;
 	for (unsigned p = start; p < start + len; p++) prb_set(g, p);
 	(void)prb_done(g);
 	g->rnti = rnti;
-	g->mcs = (uint8_t)field(b + 2 + r, 5);
-	g->harq = (uint8_t)field(b + 7 + r, 3);
+	g->mcs = (uint8_t)field(b + 2 + L20_RIV_BITS, 5);
+	g->harq = (uint8_t)field(b + 7 + L20_RIV_BITS, 3 + t);
 	g->ndi = b[10 + r];
 	g->rv = (uint8_t)field(b + 11 + r, 2);
 	if (common_rnti(rnti)) {
@@ -596,7 +610,9 @@ int lte20_control(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 
 	/* The search; soft bits (6 KB) and scrambling sequence in lte20_init's memory. */
 	struct search search, *s = &search;
-	const int ncce = l20_regs.nregs[cfi - 1] / 9;
+	/* At most max_cce (87: CFI 3 at Ng 1/6). A TDD subframe without PHICH (m_i = 0) has 88 at CFI 3; the last one is
+	 * left out, outside the common space (CCEs 0-15) that SIB1 uses. */
+	const int ncce = MIN(l20_regs.nregs[cfi - 1] / 9, max_cce);
 
 	memset(s, 0, sizeof(*s));
 	s->cs = cs;

@@ -14,7 +14,7 @@ foreach(f ${o2} ${o3} ${os})
   list(APPEND c_srcs "${f}.c")
 endforeach()
 
-idf_component_register(SRCS ${c_srcs} "fft_sc16.S" "rotate_iq_words.S" "pie_pack.S" "pie_rotate.S" "turbo_pie.S"
+idf_component_register(SRCS ${c_srcs} "fft_sc16.S" "rotate_iq_words.S" "pie_pack.S" "pie_rotate.S" "pie_vit.S" "turbo_pie.S"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "."
                        REQUIRES esp_sdr sdr_os)

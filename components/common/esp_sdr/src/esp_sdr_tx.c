@@ -293,6 +293,8 @@ int esp_sdr_tx_fire_frame(const size_t counts[3], uint32_t target_cycle)
 	return fire_frame_exact(counts, target_cycle);
 }
 
+uint32_t esp_sdr_tx_stream_extra;
+
 /* The stream: fire_frame_exact's seams, slot after slot, bank 2 seaming back into bank 0 through the same
  * staged_rearm, so every seam is the same ESP_SDR_SEAM_CYCLES hole. A silent slot (skipped or late) waits for
  * the playing bank's DONE, stops the engine and hands every bank back to the CPU; the next played slot arms like
@@ -366,7 +368,7 @@ static int fire_stream_exact(const size_t counts[3], uint32_t target_cycle, esp_
 			}
 		}
 		next = fn(user, k, t + step[i] - guard - pre - sdr_us_to_cycles(1));
-		t += step[i];
+		t += step[i] + esp_sdr_tx_stream_extra;
 	}
 }
 
@@ -377,5 +379,6 @@ int esp_sdr_tx_fire_stream(const size_t counts[3], uint32_t target_cycle, esp_sd
 
 	if (stats == NULL) stats = &unused;
 	*stats = (struct esp_sdr_tx_stream_stats){0};
+	esp_sdr_tx_stream_extra = 0U;
 	return fire_stream_exact(counts, target_cycle, fn, user, stats);
 }

@@ -5,4 +5,4 @@ set(uicc ${repo}/third_party/onomondo-uicc)
 idf_component_register(SRCS "nr_sec.c" "nr_rrc.c" "nr_nas.c" "nr_link.c" "nr_ue.c" "nr_core.c" "nr_call.c"
                        INCLUDE_DIRS "include" "${repo}/components/modem/lte_ue" "${repo}/components/tower/core"
                        PRIV_INCLUDE_DIRS "${repo}/components/common/lte_phy" "${uicc}/include" "${uicc}/src/softsim"
-                       REQUIRES lte_sec nr)
+                       REQUIRES lte_sec nr sms)

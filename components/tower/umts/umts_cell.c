@@ -1,0 +1,256 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* See umts_cell.h. */
+#include "umts_cell.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dch.h"
+#include "s3_lte_sec.h"		/* wipe() */
+#include "umts_core.h"
+#include "umts_dch.h"
+#include "umts_sec.h"
+
+#define P sdr_console_printf
+enum { cards = 3, phones = 2, in_hand = 3 /* speech frames kept against the PC's jitter */ };
+struct umts_cell_count umts_cell_count;
+uint32_t umts_cell_heard, umts_cell_two;
+
+static struct wcdma_dl *cell;
+static struct umts_core cores[phones];
+static struct umts_sub subs[cards];
+static struct nr_box boxes[cards];
+static struct tower_net net;
+static bool cipher;
+static int have;		/* cards */
+static struct { uint32_t frame, pi; bool on; uint8_t block[30]; } page;
+static struct { uint8_t call[phones]; bool waits[cards]; uint32_t state[phones]; } told;	/* what the console was told last */
+
+/* The call's dedicated channel: each channel's interval being sent (dch_dl_tti()), a signalling block that waits for the next one, whose phone it is */
+static struct {
+	bool on, waits, there, plays;	/* on: it is sent; there: the phone has been heard on it (until then its blocks go out on the FACH as well) */
+	int who, steps;			/* steps of the phone's power still to order */
+	struct dch_dl plan;
+	uint8_t tti[UMTS_TURNS ? 1 : 4 * DCH_FRAME], held[UMTS_DCH];
+	uint32_t rach, heard;		/* when the phone was last heard on the RACH after the call's setup went out; on the channel */
+	uint8_t speech[UMTS_TURNS ? 1 : 8][32], in, out;	/* the far end's frames */
+} dd;
+
+#ifdef ESP_PLATFORM
+#define said(what, b, size) ((void)0)
+#else
+#define said umts_cell_said
+#endif
+
+/* size bytes of hex, then the end or a blank */
+static bool unhex(const char *p, uint8_t *to, size_t size)
+{
+	unsigned v;
+	for (size_t i = 0; i < size; i++, p += 2) {
+		if (strspn(p, "0123456789abcdefABCDEF") < 2 || sscanf(p, "%2x", &v) != 1) return false;
+		to[i] = (uint8_t)v;
+	}
+	return !*p || *p == ' ';
+}
+
+static void text_in(void *context, unsigned who, const char *to, const char *text) { (void)context, P("text: from phone %u to %s: %s\n", who, to, text); }
+
+int umts_cell_cards(char *p)
+{
+	char imsi[20], k[40], opc[40];
+	int n = 0, used;
+	wipe(subs, sizeof(subs));
+	for (; sscanf(p, "%19s %39s %39s%n", imsi, k, opc, &used) == 3; p += used, n++) {
+		if (n == cards || strlen(imsi) != 15 || strspn(imsi, "0123456789") != 15 || (n && strncmp(imsi, subs[0].card.imsi, 5)) || !unhex(k, subs[n].card.key, 16) || !unhex(opc, subs[n].card.opc, 16) ||
+		    tower_plmn(imsi, net.plmn)) break;
+		memcpy(subs[n].card.imsi, imsi, 16);
+		subs[n].card.amf[0] = 0x80, subs[n].card.sqn = 32;
+	}
+	while (*p == ' ') p++;
+	if (*p) n = -1, wipe(subs, sizeof(subs));
+	wipe(imsi, sizeof(imsi)), wipe(k, sizeof(k)), wipe(opc, sizeof(opc));
+	return have = n < 0 ? 0 : n, n;
+}
+
+void umts_cell_begin(struct wcdma_dl *c, const struct umts_cell_set *set)
+{
+	const char *const d = have ? subs[0].card.imsi : "99970";
+	const struct wcdma_sysinfo_cell si = {.mcc = (uint16_t)((d[0] & 15) * 100 + (d[1] & 15) * 10 + (d[2] & 15)), .mnc = (uint16_t)((d[3] & 15) * 10 + (d[4] & 15)), .mnc_digits = 2,
+		.lac = (uint16_t)(1 + set->starts % 65000), .big = set->big, .turn = (uint8_t)set->starts, .rac = UMTS_RAC, .cell_id = 1, .psc = UMTS_PSC, .barred = set->barred};
+	wcdma_sysinfo_init(&si);
+	cell = c, cipher = set->cipher;
+	page.on = false, umts_cell_count = (struct umts_cell_count){0}, umts_cell_two = 0;
+	memset(&dd, 0, sizeof(dd)), memset(boxes, 0, sizeof(boxes)), memset(&told, 0, sizeof(told));
+	if (!UMTS_TURNS) dch_dl_plan(&dd.plan);
+	memcpy(net.ue_ip, (const uint8_t[]){10, 45, 0, 2}, 4), memcpy(net.ip, (const uint8_t[]){10, 45, 0, 1}, 4);
+	net.tac[0] = (uint8_t)(si.lac >> 8), net.tac[1] = (uint8_t)si.lac, net.tmsi[3] = 1, net.t3412 = 0xe0, net.apn = "\3lab", net.host = "\5tower\3lab";
+	net.post = (struct nr_post){boxes, (unsigned)have, "15550100", text_in, NULL};
+	for (int i = 0; i < have; i++) sprintf(boxes[i].number, "%d", 99910001 + i);	/* as in the 5G cell */
+	for (int i = 0; i < phones; i++) cores[i].uia = umts_f9, cores[i].uea = cipher ? umts_f8 : NULL, cores[i].random = umts_cell_random, cores[i].big = set->big;
+	umts_core_init(cores, phones, &net, subs, (unsigned)have);
+}
+
+/* The call's dedicated channel */
+
+/* channel i's interval in dd.tti: at most 4 frames each, and all channels' bits of a frame are at most DCH_FRAME */
+static uint8_t *interval(unsigned i)
+{
+	unsigned at = 0;
+	for (unsigned k = 0; k < i; k++) at += 4U * dd.plan.h[k];
+	return dd.tti + at;
+}
+
+/* n bits from bit `at` of `from`, to the top of `to`'s bytes */
+static void bits(const uint8_t *from, unsigned at, unsigned n, uint8_t *to)
+{
+	memset(to, 0, (n + 7U) / 8U);
+	for (unsigned i = 0; i < n; i++) to[i / 8U] |= (uint8_t)((from[(at + i) / 8U] >> (7U - (at + i) % 8U) & 1U) << (7U - i % 8U));
+}
+
+static void look(void) { dd.there = false, dd.rach = 0, P("S\n"); }	/* the ear leaves the RACH for the call's channel, for 5 s if it finds nothing */
+
+/* Before the core is asked for a block: is there a channel for a call, who has it? */
+static void calls(uint32_t now)
+{
+	unsigned talks = 0;
+	for (int i = 0; i < phones; i++) talks += cores[i].call || cores[i].speech;
+	for (int i = 0; i < phones; i++) {
+		cores[i].call_off = UMTS_TURNS || cipher || talks > (cores[i].call || cores[i].speech);
+		if (cores[i].call != told.call[i]) {
+			const unsigned is = cores[i].call, was = told.call[i];
+			told.call[i] = (uint8_t)is, P("call %d %u %s\n", i, is, cores[i].dialled);
+			if (!was || !is || is == UMTS_CALL_ACTIVE) P("3g: phone %d: a call %s\n", i, !was ? "begins" : is ? "is connected" : "has ended");
+		}
+		if (UMTS_TURNS || !cores[i].speech || dd.on) continue;
+		memset(dd.tti, 2, sizeof(dd.tti));		/* (2: not sent, until the first interval) */
+		dd.on = true, dd.who = i, dd.plays = false, dd.in = dd.out = 0, dd.heard = now, look();
+	}
+	if (!dd.on) return;
+	if (!cores[dd.who].speech) { dd.on = dd.waits = false; return; }
+	if (!cores[dd.who].on_dch) dd.waits = false;
+	/* A phone that is heard on the RACH after the setup went out has not had the whole of it (a block was lost), or is back there: when it has been
+	 * quiet for half a second, the ear is to look again. Lost in the call: once more, too. Not heard for 15 s: the far end hangs up. */
+	if (dd.there ? now - dd.heard > 2000 : dd.rach && (int32_t)(now - dd.rach) > 500) look();
+	if (now - dd.heard > 15000) dd.heard = now, umts_core_hangup(&cores[dd.who]);
+}
+
+/* Frame f of it: 600 bits. */
+static void dedicated(uint32_t f, uint8_t out[DCH_FRAME])
+{
+	/* Power commands (25.214 5.1.2.2.3, algorithm 2: five slots alike move the phone's power 1 dB, anything else leaves it): 0 and 1 in turn, across
+	 * the frames too (by algorithm 1 that would be 1 dB up and down in turn); a step: the frame's first five alike. */
+	unsigned tpc = f & 1 ? 0x5555 : 0x2aaa;
+	const uint8_t *part[DCH_TRCHS];
+	if (dd.steps > 0) tpc |= 0x1f, dd.steps--;
+	else if (dd.steps < 0) tpc &= ~0x1fU, dd.steps++;
+	if (f % 4 == 0) {
+		dch_dl_tti(&dd.plan, DCH_SIGNALLING, dd.waits, dd.held, interval(DCH_SIGNALLING));
+		if (dd.waits) said("ddown", dd.held, UMTS_DCH);
+		dd.waits = false;
+	}
+	if (f % 2 == 0) {				/* a speech frame: its classes A, B, C; a silence descriptor: A alone; nothing: A's CRC alone */
+		const unsigned there = (uint8_t)(dd.in - dd.out);
+		const uint8_t *const fr = dd.speech[dd.out % 8U];
+		uint8_t a[11], b[13], c[8];
+		unsigned kind = 15;
+		dd.plays = there >= in_hand || (dd.plays && there);
+		if (dd.plays) kind = fr[0] >> 3 & 15U, dd.out++, said("sdown", fr, kind == 7 ? 32 : kind == 8 ? 6 : 1);
+		bits(fr + 1, 0, 81, a), bits(fr + 1, 81, 103, b), bits(fr + 1, 184, 60, c);
+		dch_dl_tti(&dd.plan, 0, kind == 7 ? 2 : kind == 8, a, interval(0));
+		dch_dl_tti(&dd.plan, 1, kind == 7, b, interval(1));
+		dch_dl_tti(&dd.plan, 2, kind == 7, c, interval(2));
+	}
+	for (unsigned i = 0; i < DCH_TRCHS; i++) part[i] = interval(i) + f % dch_down.t[i].frames * dd.plan.h[i];
+	dch_dl_frame(&dd.plan, part, tpc, out);
+}
+
+void umts_cell_frame(uint32_t f, uint32_t now)
+{
+	uint8_t bch[31], down[UMTS_BLOCK], dpch[UMTS_TURNS ? 1 : DCH_FRAME];
+	const uint8_t *data = NULL;
+	const char *const called = page.on ? NULL : umts_core_page(cores, phones, now, page.block);
+	/* In the S-CCPCH frame after the phone's next occasion (25.304 8.3), its indicator in the PICH frame that begins in the occasion's (25.211 5.3.3.10). */
+	if (called) page.frame = wcdma_page_frame(strtoull(called, NULL, 10), f, &page.pi), page.on = true;
+	bool paged = page.on && page.frame == f, dark = false;
+	if (UMTS_TURNS) {
+		/* The second pair of silences of this period (frames 10 to 15), said here, 4 frames before core 1 needs it: only for a busy cell, not in a
+		 * clear cycle, and not over a page (its indicator or its block: frames 10 to 15 and the next period's 0). */
+		if (f % TURNS_PERIOD == TURNS_HALF) umts_cell_two = umts_cell_heard && now - umts_cell_heard < TURNS_BUSY_MS && !turns_clear(f) && !(page.on && page.frame - f - 2 < 7) ? f / TURNS_PERIOD + 1 : 0;
+		const bool second = umts_cell_two == f / TURNS_PERIOD + 1 && f % TURNS_PERIOD >= 10;
+		if (paged && second) page.frame += 128, paged = false;	/* asked for after that was said: at the phone's next occasion */
+		dark = turns_dark(f) || second;		/* silent, or the phone that has just sent is not back: nothing for it */
+	}
+	calls(now);
+	/* the core's clock runs in here: each frame, but while a block waits for the dedicated channel's next interval */
+	if (!dark && !dd.waits && umts_core_tx(cores, phones, now, down)) {
+		dd.waits = dd.on && cores[dd.who].on_dch && umts_dch_from(down, cores[dd.who].link.crnti, dd.held);
+		if (!dd.waits || !dd.there) data = down, umts_cell_count.fach++, said("down", down, umts_block_size(down));
+	}
+	const unsigned size = data ? umts_block_size(data) : 0;
+	if (!UMTS_TURNS && dd.on) dedicated(f, dpch);
+	if (paged && size == UMTS_BIG) page.frame += 128, paged = false;			/* both do not fit: at the phone's next occasion */
+	wcdma_bch_block(f & 4094U, bch);
+	wcdma_frame_code(&cell->ring[f % WCDMA_RING], f, bch, paged ? page.block : NULL, data, 8 * (int)size, paged ? page.pi : 0, dd.on ? dpch : NULL);
+	if (paged) page.on = false, umts_cell_count.pch++, said("page", page.block, 30);
+	for (int i = 0; i < have; i++) {
+		if (told.waits[i] && !boxes[i].size) P("text: phone %d has it\n", i);
+		told.waits[i] = boxes[i].size != 0;
+	}
+	for (int i = 0; i < phones; i++) {
+		const struct umts_core *const c = &cores[i];
+		const uint32_t is = c->state | (uint32_t)c->side[0].step << 4 | (uint32_t)c->side[1].step << 8 | (uint32_t)c->cause << 16;
+		if (is != told.state[i]) P("3g: phone %d: state %u, circuits %u, packets %u, cause %u%s\n", i, c->state, c->side[0].step, c->side[1].step, c->cause,
+		                           c->cause != UMTS_CAUSE_NO_SERVICE ? "" : cipher ? ": NO CALLS WITH THE CIPHER ON" : ": no call on one board, beside packets, or to emergency numbers");
+		told.state[i] = is;
+	}
+}
+
+void umts_cell_up(const uint8_t *block, unsigned size, uint32_t now)
+{
+	uint8_t b[UMTS_BLOCK] = {0}, d[UMTS_DCH];
+	memcpy(b, block, size), b[UMTS_BIG] = (uint8_t)size;
+	umts_cell_count.up++;
+	if (dd.on && !dd.there && umts_dch_from(b, cores[dd.who].link.crnti, d)) dd.rach = now | 1U;	/* (never 0; perhaps 1 ms ahead) */
+	if (have) umts_core_rx(cores, phones, b, now);
+}
+
+bool umts_cell_line(char *p, uint32_t now)
+{
+	uint8_t b[UMTS_BLOCK], d[UMTS_DCH];
+	char *const star = strchr(p, '*'), *const arg = p[0] && p[1] ? p + 2 : p + strlen(p);
+	if (p[0] && p[1] && p[1] != ' ') return false;
+	if (p[0] == 't') {			/* a text for a phone: t <number> <text> */
+		char *const text = strchr(arg, ' ');
+		if (text) *text = 0, P("text: to %s: %d\n", arg, umts_core_text(cores, arg, text + 1));
+		return text;
+	}
+	if (UMTS_TURNS) return false;
+	if (p[0] == 'h') {			/* the far end's speech frame; one too many is dropped */
+		const size_t n = strlen(arg) / 2;
+		uint8_t *const to = dd.speech[dd.in % 8U];
+		if ((n != 32 && n != 6 && n != 1) || (uint8_t)(dd.in - dd.out) >= 8 || !dd.on) return true;
+		memset(to, 0, 32);
+		return dd.in += unhex(arg, to, n), true;
+	}
+	if (p[0] == 'o') {
+		char to[UMTS_NUMBER] = "", from[UMTS_NUMBER] = "";
+		(void)sscanf(arg, "%20s %20s", to, from);
+		return P("call to %s: %d%s\n", to, umts_core_call(cores, to, from), cipher ? ": NO CALLS WITH THE CIPHER ON" : ""), true;
+	}
+	if (p[0] == 'e') { for (int i = 0; i < phones; i++) umts_core_hangup(&cores[i]); return true; }
+	/* The ear's */
+	if (!p[0] || !strchr("ruv", p[0])) return false;
+	if (!star || strtoul(star + 1, NULL, 16) != umts_line_sum(p, (size_t)(star - p))) return umts_cell_count.bad++, true;
+	*star = 0;
+	const unsigned n = strlen(arg) == 2 * UMTS_BIG ? UMTS_BIG : UMTS_SMALL;
+	if (p[0] == 'r' && unhex(arg, b, n)) umts_cell_up(b, n, now);
+	if (p[0] == 'r' || !dd.on) return true;
+	dd.there = true, dd.heard = now;
+	if (p[0] == 'v') dd.steps = atoi(arg) < 14 ? 1 : atoi(arg) > 26 ? -1 : 0;
+	if (p[0] == 'v' || !unhex(arg, d, UMTS_DCH)) return true;
+	umts_dch_to(d, false, cores[dd.who].link.crnti, b);	/* to the core as if it had come over the RACH */
+	umts_cell_count.up++;
+	if (have) umts_core_rx(cores, phones, b, now);
+	return true;
+}

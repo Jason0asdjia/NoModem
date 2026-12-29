@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* A WCDMA downlink as DAC words for the ESP32-S3 at 40 MS/s (20 MS/s of content, every value written twice): pilot,
- * P-SCH, S-SCH, P-CCPCH (BCH), PICH, AICH, one S-CCPCH (PCH and FACH) and a call's dedicated channel (DPCH, only from a cell with a second board as
+ * P-SCH, S-SCH, P-CCPCH (BCH), PICH, AICH, one S-CCPCH (PCH and FACH) and a dedicated channel (DPCH: a call's, or packets; only from a cell with a second board as
  * ear). Plain C but for the two vector functions (gen_dl20.py), which the PC runs in an interpreter (host/dl_test.c).
  *
  * Levels: the pilot is two units, every other channel one, the dedicated channel too. So
@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dch.h"
 #include "turns.h"
 #include "wcdma.h"
 #include "wcdma_sysinfo.h"
@@ -54,7 +55,7 @@ struct wcdma_frame {
 	uint8_t sccpch[150];            /* S-CCPCH: 1200 bits the same way */
 	uint8_t on;                     /* the S-CCPCH is sent in this frame */
 	uint8_t dpch_there;             /* the DPCH is sent in this frame: */
-	uint8_t dpch[UMTS_TURNS ? 1 : 75], dpch_on[UMTS_TURNS ? 1 : 38];  /* its symbols, two bits each, in the order sent; bit n of dpch_on: symbol n is sent (else: DTX) */
+	uint32_t dpch_code;             /* its code's signs within 8 chips, four times */
 };
 
 struct wcdma_dl {
@@ -63,6 +64,9 @@ struct wcdma_dl {
 	uint32_t ssch[15][8];             /* the S-SCH, per slot */
 	uint32_t y[6][WCDMA_BANK_WORDS + 2];   /* the streams of the bank being built, 32 chips before it and 32 after: weight 4 I, Q; 2 I, Q; 1 I, Q */
 	struct wcdma_frame ring[WCDMA_RING];
+	/* What the dedicated channel sends in frame f: dpch[f % 4], as dch_dl_frame() makes it, before wcdma_frame_code(). Not more than 3 frames after the one
+	 * whose last bank is still to be built */
+	uint8_t dpch[UMTS_TURNS ? 1 : 4][UMTS_TURNS ? 1 : DCH_AIR];
 	uint32_t frame0;
 	volatile uint32_t aich;           /* a cell by turns: 16 | signature: "go on" to it in the next access slot TURNS_AICH. Cleared when it is in a bank. */
 	uint8_t ai_on, ai_sig, missing;   /* the AICH being sent; a frame that was not ready */
@@ -81,9 +85,8 @@ int wcdma_dl_init(struct wcdma_dl *c, unsigned psc, void *(*alloc)(size_t bytes)
  * before (odd): 246 bits, highest first; fr->sccpch from a PCH block (30 bytes) and a FACH block (fach_bits), either
  * may be NULL: CRC 16, code 1/2, repetition to 636 and 444 bits, TFCI 1, 2 or 3. Neither: the channel is off.
  * Where one of the two is missing its bits are sent as 0 (the standard: not sent). pi: see struct wcdma_frame.
- * dpch: the dedicated channel's 600 bits of this frame as dch_dl_frame() gives them (0, 1, 2 = not sent), on code 4 of 128, its frames beginning
- * with the P-CCPCH's (timing offset 0); NULL: none. A symbol with one bit not sent is sent with a 0 there. */
-void wcdma_frame_code(struct wcdma_frame *fr, uint32_t frame, const uint8_t bch[31], const uint8_t *pch, const uint8_t *fach, int fach_bits, uint32_t pi, const uint8_t *dpch);
+ * dpch: what the dedicated channel in wcdma_dl.dpch is, its frames beginning with the P-CCPCH's (timing offset 0); NULL: none. */
+void wcdma_frame_code(struct wcdma_frame *fr, uint32_t frame, const uint8_t bch[31], const uint8_t *pch, const uint8_t *fach, int fach_bits, uint32_t pi, const struct dch_cfg *dpch);
 
 /* Paging one phone: the first frame after `from` whose S-CCPCH may carry a paging block for this IMSI, and in *pi the
  * indicator that goes with it. 25.304 8.3 (cycle of 128 frames, one S-CCPCH) and 25.211 5.3.3.10 (18 indicators); by turns: turns_page(). */

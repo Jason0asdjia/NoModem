@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* The hearing one of two boards of a 3G test cell (cell.c is the other), receive only. It starts by itself: finds the cell's slots in a stored capture at
  * 2140 MHz, then hears at 1950 MHz without a hole: each random access message is read while it comes and printed as a line of umts_line.h. While nothing
- * is received the ear sleeps: a run of the stream (0.512 ms) is only looked at, and core 1 halts between two runs. At the key S it looks for a phone on the
- * call's dedicated channel, follows it and prints its blocks, until the phone is gone for 160 ms.
+ * is received the ear sleeps: a run of the stream (0.512 ms) is only looked at, and core 1 halts between two runs. At the key S or D it looks for a phone on the
+ * dedicated channel of a call or of packets, follows it and prints its blocks, until the phone is gone for 160 ms.
  * Core 1 has the stream, core 0 the arithmetic. */
 #include <errno.h>
 #include <math.h>
@@ -135,7 +135,7 @@ static double slot_at(long long k) { return ((double)(int64_t)(cell.t - ear.t0) 
 
 static void say(char kind, const uint8_t *data, unsigned size)
 {
-	char line[2 * EAR_TB / 8 + 8];
+	char line[2 * DCH_UP + 8];
 	(void)sdr_console_write(line, (size_t)umts_line_hex(line, kind, data, size));
 }
 
@@ -198,24 +198,28 @@ static void blocks(const struct ear_dch *d)
 {
 	if (d->came[DCH_SIGNALLING] > 0) say('u', d->block[DCH_SIGNALLING], (148 + 7) / 8);
 	if (d->came[0] < 0) return;
+	if (d->rx.c != &dch_up[DCH_CALL]) {
+		if (d->came[DCH_DATA] > 0) say('d', d->block[DCH_DATA], DCH_UP);
+		return;
+	}
 	const bool speech = d->rx.tf[0] == 2;   /* else a silence descriptor, class A alone */
 	uint8_t frame[32] = {(uint8_t)((speech ? 7 : 8) << 3 | (d->came[0] ? 4 : 0))};
 	unsigned at = 8;
 	for (int i = 0; i < (speech ? 3 : 1); i++)
-		for (int b = 0; b < dch_up.t[i].bits[d->rx.tf[i]]; b++, at++) frame[at >> 3] |= (uint8_t)((d->block[i][b >> 3] >> (7 - (b & 7)) & 1) << (7 - (at & 7)));
+		for (int b = 0; b < d->rx.c->t[i].bits[d->rx.tf[i]]; b++, at++) frame[at >> 3] |= (uint8_t)((d->block[i][b >> 3] >> (7 - (b & 7)) & 1) << (7 - (at & 7)));
 	say('h', frame, speech ? 32 : 6);
 }
 
-static void call(void)
+static void call(const struct dch_cfg *up)
 {
 	struct ear_dch *const d = &u.live.dch;
 	const int64_t began = sdr_uptime_ms();
 	float snr = 0;
-	ear_dch_init(d);
+	ear_dch_init(d, up);
 	while (ear.on && sdr_uptime_ms() - began < 5000) {
 		if (!find_channel(d)) { vTaskDelay(1); continue; }
 		while (d->bad < 16) {
-			if (!come(d->at + 2562.0 * d->step + 4.0)) { P("ear: the call's channel: too slow, or the stream ended\n"); return; }
+			if (!come(d->at + 2562.0 * d->step + 4.0)) { P("ear: the channel: too slow, or the stream ended\n"); return; }
 			if (!ear_dch_slot(code, rec, d)) continue;
 			if (d->frames < 3 && d->bad) break;             /* it was noise */
 			blocks(d), snr += d->snr_db / 50.0f;
@@ -223,18 +227,19 @@ static void call(void)
 			char line[16];
 			(void)sdr_console_write(line, (size_t)umts_line_end(line, sprintf(line, "v %d", (int)lroundf(snr)))), snr = 0;
 		}
-		if (d->frames >= 3) { P("ear: the call's channel is over: %lu frames, blocks %lu good, %lu bad\n", (unsigned long)d->frames, (unsigned long)d->blocks, (unsigned long)d->lost); return; }
+		if (d->frames >= 3) { P("ear: the channel is over: %lu frames, blocks %lu good, %lu bad\n", (unsigned long)d->frames, (unsigned long)d->blocks, (unsigned long)d->lost); return; }
 	}
-	P("ear: nobody on the call's channel\n");
+	P("ear: nobody on the channel\n");
 }
 
 static void core0_task(void *arg)
 {
 	(void)arg;
 	for (;;) {
-		if (ear.on && sdr_console_getc() == 'S') {
+		const int key = ear.on ? sdr_console_getc() : -1;
+		if (key == 'S' || key == 'D') {
 			ear.call = true;
-			call();
+			call(&dch_up[key == 'S' ? DCH_CALL : DCH_PACKETS]);
 			while (sdr_console_getc() >= 0) { }
 			ear.call = false;
 		} else if (ear.got != ear.put) message();

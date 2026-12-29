@@ -16,6 +16,9 @@ Packets are only made when the radio asks, so nothing queues up here: a slow rad
 servers. Radio and USB repeat by themselves what is lost, so a very simple TCP is enough: what is not the next byte is
 dropped, and what is not acknowledged within 3 s is all sent again.
 
+What a phone sends waits in the phone, first come, first served: a ping, a click and a download's acknowledgements behind an app's upload. Where the
+way up is slow (uplink) all connections' windows together are therefore a second of it at most: share().
+
 Threads: one reads the port and handles the phones' packets, one writes to it, one per connection reads its socket,
 one keeps the time. They share everything under one lock."""
 import functools, itertools, os, queue, select, signal, socket, struct, subprocess, sys, threading, time
@@ -28,6 +31,9 @@ lock = threading.RLock()
 tcps, udps = {}, {}                     # (protocol, phone, phone port, host, host port) -> Tcp; -> socket
 answers = []                            # packets for the phones outside of TCP connections
 out = queue.SimpleQueue()               # what the board gets next
+uplink = 0                              # bytes a second from a phone, if that is little (umts_two.py): then its connections share it; 0: no limit
+evenly = itertools.cycle((0, 1))
+lag, turns = 0.0, 0                     # how long the last answer to new room took; how often there was some
 asked, mtu = None, 0                    # when the board asked for a packet, None: it has its answer; the largest one
 
 
@@ -49,36 +55,62 @@ def ip(proto, src, dst, body):
     return head[:10] + struct.pack('!H', checksum(head)) + head[12:] + body
 
 
+def share():
+    """Under the lock: who may send now. First the connections with little to say, the newest before the others (somebody waits for it), but each fourth
+    turn is for the one that waits longest; then the long uploads, segment by segment, in half of the room. A new connection has no answer before its
+    turn. Few with little to say use all of their room: while the phone's queue is short there is twice as much for them."""
+    global turns
+    now, size = time.monotonic(), mtu - 40
+    room = uplink - sum(flow.edge - flow.ack & M for flow in tcps.values() if flow.busy and now - flow.moved < 10)
+    flows = sorted((flow for flow in tcps.values() if flow.sock and flow.edge - flow.ack & M < (size if flow.burst > 8192 else 1)), key=lambda flow: (flow.burst > 8192, -flow.began))
+    if flows and turns % 4 == 0: flows.insert(0, min(flows, key=lambda flow: (flow.burst > 8192, flow.moved)))
+    for flow in dict.fromkeys(flows):
+        long = flow.burst > 8192
+        more = size if long else 2 * size
+        if room < more + (uplink // 2 if long else -uplink * (lag < 0.6)): return
+        turns, room = turns + 1, room - more
+        if flow.edge == flow.ack: flow.given = now
+        flow.edge, flow.busy, flow.moved, flow.ack_due = flow.edge + more & M, True, now, True
+
+
 def send(*packets):
     """Under the lock: these answers wait for the board (a longer one than mtu is dropped). If it has asked, it
     gets a packet now: an answer, or a connection's, those with little to send first; after 0.3 s: none."""
     global asked
     answers.extend(p for p in packets if len(p) <= mtu)
+    if uplink: share()
     if asked is None: return
     packet = answers.pop(0) if answers else b''
-    for flow in sorted(tcps.values(), key=lambda flow: len(flow.out) > mtu - 40):
+    largest = max(tcps.values(), key=lambda flow: flow.got, default=None) if next(evenly) else None      # each other packet is for the largest download
+    for flow in sorted(tcps.values(), key=lambda flow: (flow is not largest, len(flow.out) > mtu - 40)):
         if packet: break
         packet = flow.packet()
-        if packet: tcps[flow.key] = tcps.pop(flow.key)                       # the others' turn next
+        if packet:
+            flow.got += len(packet)
+            tcps[flow.key] = tcps.pop(flow.key)                              # the others' turn next
     if packet or time.monotonic() - asked > 0.3:
         asked = None
         out.put(struct.pack('!H', len(packet)) + packet)
 
 
-def segment(key, seq, ack, flags, data=b'', options=b''):
+def segment(key, seq, ack, flags, data=b'', options=b'', window=65535):
     _, phone, port, host, to = key
-    head = struct.pack('!HHIIBBHHH', to, port, seq & M, ack & M, 80 + 4 * len(options), flags, 65535, 0, 0)
+    head = struct.pack('!HHIIBBHHH', to, port, seq & M, ack & M, 80 + 4 * len(options), flags, window, 0, 0)
     return ip(TCP, host, phone, head + options + data)
 
 
 class Tcp:
     """A phone's connection; it begins with the phone's SYN. To the phone go our SYN, the bytes of self.out and, when
     the host has ended (self.eof), our FIN. self.una is the sequence number of the first of these that the phone has
-    not acknowledged; self.sent of them are under way. self.ack is the next one that we want from the phone."""
+    not acknowledged; self.sent of them are under way. self.ack is the next one that we want from the phone.
+    With an uplink: it may send up to self.edge; burst: bytes since its last pause; busy: it is thought to have more to send; moved: when it sent or got room;
+    given: when it got the room that it uses now, 0: some of it has come."""
 
     def __init__(self, key, seq):
         self.key, self.ack, self.una, self.sent, self.window, self.out = key, seq + 1 & M, 0, 0, 0, bytearray()
         self.syn, self.eof, self.done, self.fin, self.ack_due = True, False, False, False, False
+        self.got = 0                                                         # bytes sent to the phone
+        self.edge, self.burst, self.busy, self.began, self.moved, self.given = self.ack, 0, False, time.monotonic(), time.monotonic(), 0
         self.sock, self.sent_at, self.tries = None, 0.0, 0                   # syn: ours is not acknowledged yet
         thread(self.run)                                                     # done: our FIN is; fin: the phone's came
 
@@ -98,20 +130,20 @@ class Tcp:
                     self.out += data
                     self.eof = not data
                     send()
-                while len(self.out) > 8192: time.sleep(0.05)
+                while len(self.out) > (32768 if uplink else 8192): time.sleep(0.05)
         except OSError:                                                      # refused, no way there, broken
             with lock: self.close(RST | ACK)
 
     def packet(self):
         """The next packet for the phone; empty: there is nothing to send."""
-        if not self.sock or self.syn and self.sent: return b''
+        if not self.sock or self.syn and (self.sent or uplink and self.edge == self.ack): return b''
         at, options = self.sent, struct.pack('!BBH', 2, 4, mtu - 40) if self.syn else b''   # our largest segment
         data = bytes(self.out[at:min(at + mtu - 40, self.window)])           # (nothing yet with our SYN: window 0)
         fin = self.eof and not self.syn and not self.done and at + len(data) == len(self.out)
         if not (self.syn or data or fin or self.ack_due): return b''
         if not at: self.sent_at = time.monotonic()
         self.sent, self.ack_due = at + self.syn + len(data) + fin, False
-        return segment(self.key, self.una + at, self.ack, ACK | SYN * self.syn | FIN * fin | PSH * bool(data), data, options)
+        return segment(self.key, self.una + at, self.ack, ACK | SYN * self.syn | FIN * fin | PSH * bool(data), data, options, self.edge - self.ack & M if uplink else 65535)
 
     def heard(self, seq, ack, flags, window, data):
         """A segment from the phone."""
@@ -129,12 +161,26 @@ class Tcp:
             try:
                 taken = self.sock.send(data) if data else 0
                 self.ack = self.ack + taken & M
+                if data and uplink: self.took(taken)
                 if flags & FIN and taken == len(data):
                     self.ack, self.fin = self.ack + 1 & M, True
                     self.sock.shutdown(socket.SHUT_WR)
             except BlockingIOError: pass                                     # a full socket: the phone sends it again
             except OSError: return self.close(RST | ACK)
         if self.fin and self.done: self.close(ACK)
+
+    def took(self, size):
+        """So many bytes have come. After less than a whole segment it has said what it had to say, unless it is a long upload: it may begin again at any
+        time, and that room is not counted."""
+        global lag
+        now, whole = time.monotonic(), mtu - 40
+        if self.given:                                                       # first come, first served: who had room before this one has nothing to send
+            for flow in tcps.values(): flow.busy &= flow.moved > self.given - 0.3
+            lag, self.given = now - self.given, 0
+        self.burst = size + (self.burst if now - self.moved < 2 else 0)
+        self.moved, self.busy = now, size >= whole or self.burst > 8192
+        if not self.busy: self.edge = self.ack + 2 * whole & M
+        elif self.edge - self.ack & 1 << 31: self.edge = self.ack            # (it has sent more than it might)
 
     def close(self, flags=0):
         """The end; with flags: and a last segment for the phone."""

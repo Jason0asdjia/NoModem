@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* The ear on a phone's dedicated channel (uplink DPCCH and DPDCH, 25.211 5.2.1.1, 25.213 4.2.1, 4.3.2.2), out of the recorder's ring, slot by slot while
+/* The ear on a phone's dedicated channel, a call's or packets' (uplink DPCCH and DPDCH, 25.211 5.2.1.1, 25.213 4.2.1, 4.3.2.2), out of the recorder's ring, slot by slot while
  * the ring fills: the pilot bits give the channel, the carrier and the time; the TFCI names the frame's format; the data bits go to dch.c, which gives
  * the transport blocks. One finger, no fast power control: the cell holds the phone's power still (umts_cell.c). Nothing is allocated. */
 #ifndef EAR_DCH_H_
@@ -22,7 +22,7 @@ struct ear_dch {
 	uint8_t block[DCH_TRCHS][(DCH_K + 7) / 8];
 	/* work */
 	float sig, noise;
-	int16_t data[DCH_FRAME];        /* the frame's data part, a value for each 64 chips */
+	int16_t data[DCH_FRAME];        /* the frame's data part, a value for each 32 chips */
 	int8_t soft[DCH_FRAME], tfci[30];
 	struct dch_rx rx;
 	uint8_t tmp[3600];              /* a slot's bytes */
@@ -31,7 +31,7 @@ struct ear_dch {
 
 /* The scrambling code is c's from its first chip (the code number the cell gives the phone: 16 x the primary code + the PRACH's word, so
  * that the PRACH's table serves). */
-void ear_dch_init(struct ear_dch *d);
+void ear_dch_init(struct ear_dch *d, const struct dch_cfg *up);
 /* Is slot number `slot` (0..14) of a frame at byte `at` of the ring? Returns the pilot's share of its pilot symbols' power, and sets
  * d->per from them (within +-7 kHz). Reads the ring up to byte at + 1536 step + 4. */
 float ear_dch_find(const struct ear_code *c, const struct ear_rec *r, struct ear_dch *d, double at, int slot);

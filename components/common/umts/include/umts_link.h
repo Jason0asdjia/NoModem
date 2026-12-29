@@ -14,6 +14,12 @@ enum { UMTS_RBS = 6, UMTS_SRBS = 5 };
 #ifndef UMTS_PDUS
 #define UMTS_PDUS 64			/* RLC blocks (16 bytes of a message) in store, each way, for all bearers together */
 #endif
+#ifndef UMTS_RX_PDUS
+#define UMTS_RX_PDUS UMTS_PDUS		/* ... for what comes in */
+#endif
+#ifndef UMTS_BODY
+#define UMTS_BODY 42			/* UMTS_PDU, the longest block in store; 82 where bearer 5 may be on a dedicated channel (dch.h: DCH_DOWN) */
+#endif
 enum { UMTS_SRB_PDUS = 16, UMTS_SDU = 16 * (UMTS_PDUS - UMTS_SRB_PDUS) };	/* blocks that packets leave to the signalling; the longest message */
 
 /* TS 33.102's f9 (UIA1), 32 bits: over bits of msg. down: the DIRECTION bit. */
@@ -22,7 +28,7 @@ typedef uint32_t (*umts_uia)(const uint8_t ik[16], uint32_t count, uint32_t fres
 /* f8 (UEA1): data changed in place. bearer: its number - 1. */
 typedef void (*umts_uea)(const uint8_t ck[16], uint32_t count, unsigned bearer, bool down, uint8_t *data, size_t bits);
 
-struct umts_pdu { uint16_t sn; uint8_t rb, size, tries; bool used, again, missing, open /* in: deciphered */; uint8_t body[UMTS_PDU]; };
+struct umts_pdu { uint16_t sn; uint8_t rb, size, tries; bool used, again, missing, open /* in: deciphered */; uint8_t body[UMTS_BODY]; };
 struct umts_rb {
 	uint16_t built, sent, acked;	/* out: the next number to give; to send first; the lowest without an answer. Modulo 4096, UM 128 */
 	uint16_t next, high, taken;	/* in: lowest missing, highest seen + 1; the first block not yet given on in full */
@@ -54,6 +60,7 @@ struct umts_link {
 	bool failed;			/* the other end does not answer any more */
 	bool data;			/* bearer 5 is there */
 	bool big;			/* its RLC blocks have 336 bits, not 144 */
+	bool fast;			/* it has a dedicated channel for itself, with blocks of DCH_UP and DCH_DOWN bytes (dch.h) and no MAC header: umts_link_data() */
 	uint16_t crnti;
 	uint32_t urnti;
 	bool by_urnti;			/* cell: bearer 1 names the phone by its U-RNTI: it has no C-RNTI just now */
@@ -65,7 +72,7 @@ struct umts_link {
 	void (*deliver)(void *context, unsigned rb, uint8_t *sdu, size_t size);
 	void *context;
 	struct umts_rb rb[UMTS_RBS];
-	struct umts_pdu tx[UMTS_PDUS], rx[UMTS_PDUS];
+	struct umts_pdu tx[UMTS_PDUS], rx[UMTS_RX_PDUS];
 	uint8_t work[UMTS_SDU];
 };
 
@@ -74,12 +81,13 @@ void umts_link_reset(struct umts_link *l, bool net);
 /* A message into the queue, sealed when protection is on (then written so: umts_rrc_write()). Bearer 0: cell only. 0, -EAGAIN (full), -EMSGSIZE. */
 int umts_link_send(struct umts_link *l, unsigned rb, uint8_t *msg, size_t size);
 bool umts_link_tx(struct umts_link *l, uint32_t now, uint8_t block[UMTS_BLOCK]);	/* the next block; false: nothing */
+size_t umts_link_data(struct umts_link *l, uint32_t now, uint8_t pdu[UMTS_BODY]);	/* fast: the next RLC block of bearer 5; its size, 0: nothing */
 bool umts_link_busy(const struct umts_link *l, unsigned rb);	/* a message is not sent, or not acknowledged */
 bool umts_link_room(const struct umts_link *l, size_t size);	/* a packet of this size may come for bearer 5: the last one is nearly out */
 bool umts_link_owes(const struct umts_link *l);			/* a status or a reset's answer waits */
 
 /* A block's MAC header. rb 0: the common channel; else the bearer and the phone's name. false: none for us (broadcast), or broken. */
-struct umts_mac { uint8_t rb, size; bool by_urnti; uint32_t name; uint8_t pdu[UMTS_PDU]; };
+struct umts_mac { uint8_t rb, size; bool by_urnti; uint32_t name; uint8_t pdu[UMTS_BODY]; };
 bool umts_mac_read(bool down, const uint8_t block[UMTS_BLOCK], struct umts_mac *m);
 void umts_mac_common_up(const uint8_t *msg, size_t size, uint8_t block[UMTS_BLOCK]);	/* the phone's message for the common channel */
 void umts_link_rx(struct umts_link *l, const struct umts_mac *m, uint32_t now);

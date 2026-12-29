@@ -1,2 +1,5 @@
 # Used when UMTS_CELL_PART=send is in the environment at configure time (CMakeLists.txt).
 CONFIG_UMTS_CELL_SEND=y
+# As sdkconfig.alone: fast RAM for the blocks and frames of a dedicated channel.
+CONFIG_SPI_FLASH_ROM_IMPL=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y

@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include "dch.h"
 #include "s3_lte_sec.h"		/* wipe() */
 
 #pragma push_macro("__must_check")
@@ -12,6 +13,10 @@
 #pragma pop_macro("__must_check")
 
 enum { max_failures = 3, setup_every = 400, setup_times = 4, release_every = 1000, release_times = 4, linger = 1500, page_every = 2560, page_times = 12, uia1 = 2, uea1 = 2 << 16 };
+
+#ifndef TOWER_HOST
+enum { TOWER_HOST_MTU = 576 };
+#endif
 
 static uint8_t *put(uint8_t *at, const void *from, size_t n) { return (uint8_t *)memcpy(at, from, n) + n; }
 static struct umts_sub *sub(const struct umts_core *c) { return &c->subs[c->side[UMTS_PS].who]; }
@@ -57,7 +62,7 @@ static void setup(struct umts_core *cores, struct umts_core *c, uint32_t now)
 /* The connection is over, or as good as: from here on no key of it is used, and nothing it brings is believed (deliver()). */
 static void end(struct umts_core *c, uint8_t state)
 {
-	c->state = state, c->on_dch = c->speech = false, c->call = UMTS_CALL_NONE;
+	c->state = state, c->on_dch = c->speech = c->link.fast = false, c->call = UMTS_CALL_NONE;
 	for (int i = 0; i < 2; i++) wipe(c->side[i].ik, 16), wipe(c->side[i].ck, 16);
 	umts_link_forget(&c->link);
 }
@@ -193,8 +198,9 @@ static void packet_down(struct umts_core *c, uint8_t *ip, size_t n) { if (n) (vo
 static void bearer(struct umts_core *c)
 {
 	/* (a call or packets, one at a time on a connection: the call's channel has no place for packets, and bearer 5 is the call's then) */
-	if (c->link.data || c->call || send(c, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_BEARER_SETUP, .rab = sub(c)->nsapi, .big = c->big})) return;
-	c->link.data = true, c->link.big = c->big;
+	const bool fast = c->fast && !c->refused && UMTS_BODY >= (int)DCH_DOWN;
+	if (c->link.data || c->call || send(c, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_BEARER_SETUP, .rab = sub(c)->nsapi, .big = c->big, .fast = fast})) return;
+	c->link.data = true, c->link.big = c->big, c->link.fast = c->on_dch = fast;
 }
 
 /* The phone has proved itself and the keys are in use: what it came for. */
@@ -230,7 +236,8 @@ static void session_answer(struct umts_core *c, uint8_t type)
 		at = put(at, (const uint8_t[]){c->pdp[2], 11, 0x23, 0x42, 0x1f, 0x93, 0x96, 0x40, 0x40, 0x74, 0, 0, 0, 4, 0x2b, 6, 1, 0x21}, 18);
 		at = put(at, c->net->ue_ip, 4);
 		at[-1] = (uint8_t)(at[-1] + c->side[UMTS_PS].who);
-		if (c->pdp_dns) at = put(put(at, (const uint8_t[]){0x27, 8, 0x80, 0, 0x0d, 4}, 6), c->net->ip, 4);
+		/* its largest packet: too small for QUIC's first ones (1,228 bytes), which nobody here can hold back as we do TCP; the DNS server */
+		if (c->pdp_dns) at = put(put(at, (const uint8_t[]){0x27, 13, 0x80, 0, 0x10, 2, TOWER_HOST_MTU >> 8, TOWER_HOST_MTU & 255, 0, 0x0d, 4}, 11), c->net->ip, 4);
 	} else if (type == UMTS_PDP_REJECT) *at++ = c->call ? 26 /* insufficient resources: later */ : UMTS_CAUSE_NO_SERVICE;
 	(void)nas(c, UMTS_PS, out, (size_t)(at - out));
 }
@@ -451,6 +458,8 @@ static void nas_in(struct umts_core *c, unsigned side, const uint8_t *p, size_t 
 
 /* Uplink RRC */
 
+void umts_core_lost(struct umts_core *c, uint32_t now) { c->state = UMTS_CLOSING, c->repeats = 0, c->sent = now - release_every; }
+
 static void deliver(void *context, unsigned rb, uint8_t *sdu, size_t size)
 {
 	struct umts_core *c = context;
@@ -493,10 +502,12 @@ static void deliver(void *context, unsigned rb, uint8_t *sdu, size_t size)
 		break;
 	case UMTS_BEARER_FAILURE:
 		if (c->call == UMTS_CALL_BEARER) { say(c, UMTS_CC_RELEASE_COMPLETE, UMTS_CC_NO_CHANNEL), c->call = UMTS_CALL_OVER; break; }
-		c->link.data = false, sub(c)->nsapi = 0;
+		c->link.data = false;
+		if (c->link.fast) { c->link.fast = c->on_dch = false, c->refused = (uint8_t)(r.cause + 1), bearer(c); break; }	/* then on the common channels */
+		sub(c)->nsapi = 0;
 		if (c->pdp[0]) session_answer(c, UMTS_PDP_REJECT), c->pdp[0] = 0;
 		break;
-	case UMTS_SECURITY_FAILURE: failure: c->state = UMTS_CLOSING, c->repeats = 0, c->sent = c->heard - release_every; break;	/* our keys are not its keys */
+	case UMTS_SECURITY_FAILURE: failure: umts_core_lost(c, c->heard); break;	/* our keys are not its keys */
 	case UMTS_RELEASE_COMPLETE: end(c, UMTS_GONE); break;	/* stays a little: it may not have our acknowledgement */
 	default: break;
 	}
@@ -506,7 +517,7 @@ void umts_core_init(struct umts_core *cores, unsigned n, const struct tower_net 
 {
 	for (unsigned i = 0; i < n; i++) {
 		struct umts_core *c = &cores[i];
-		*c = (struct umts_core){.uia = c->uia, .uea = c->uea, .random = c->random, .big = c->big, .call_off = c->call_off, .net = net, .subs = subs, .count = (uint8_t)count};
+		*c = (struct umts_core){.uia = c->uia, .uea = c->uea, .random = c->random, .big = c->big, .fast = c->fast, .call_off = c->call_off, .net = net, .subs = subs, .count = (uint8_t)count};
 		c->link.uia = c->uia, c->link.uea = c->uea, c->link.deliver = deliver, c->link.context = c;
 		umts_link_reset(&c->link, true);
 	}
@@ -520,7 +531,7 @@ static void common_in(struct umts_core *cores, unsigned n, struct umts_mac *m, u
 	if (r.kind == UMTS_CELL_UPDATE) {		/* back in reach; or its bearers are beyond repair */
 		for (unsigned i = 0; i < n; i++) if (cores[i].state >= UMTS_OPEN && cores[i].link.urnti == r.urnti) c = &cores[i];
 		if (c && umts_seal_check(&c->link, 0, m->pdu, UMTS_CCCH_BITS)) return;
-		if (c && c->state == UMTS_OPEN && !r.rlc_error && !c->link.failed && !c->link.hold) {	/* in a change of keys it has to begin again */
+		if (c && c->state == UMTS_OPEN && !r.rlc_error && !c->link.failed && !c->link.hold && !c->link.fast) {	/* in a change of keys, or with a bearer that the RACH has no place for, it has to begin again */
 			c->heard = now;
 			c->link.by_urnti = true;	/* it has dropped its C-RNTI */
 			c->on_dch = false;		/* and, if it had one, the dedicated channel: it is on RACH and FACH now */
@@ -540,7 +551,7 @@ static void common_in(struct umts_core *cores, unsigned n, struct umts_mac *m, u
 		c->texting = false, memset(c->side, 0, sizeof(c->side)), memset(c->pdp, 0, sizeof(c->pdp));
 		cores->serial += cores->serial == 0xffff ? 2 : 1;		/* a new name each time: a late block of the last connection is not for this one */
 		c->link.crnti = cores->serial, c->link.urnti = 1U << 20 | cores->serial;
-		c->who = r.who, c->changing = -1, c->cause = 0, c->state = UMTS_CONNECTING;
+		c->who = r.who, c->changing = -1, c->cause = c->refused = 0, c->state = UMTS_CONNECTING;
 	}
 	c->heard = now, c->repeats = setup_times;
 	setup(cores, c, now);
@@ -557,6 +568,15 @@ void umts_core_rx(struct umts_core *cores, unsigned n, const uint8_t block[UMTS_
 		c->heard = now, c->link.by_urnti = false;
 		umts_link_rx(&c->link, &m, now);
 	}
+}
+
+void umts_core_data(struct umts_core *c, const uint8_t *pdu, uint32_t now)
+{
+	struct umts_mac m = {.rb = UMTS_RB_DATA, .size = DCH_UP};
+	if (UMTS_BODY < (int)DCH_UP) return;
+	memcpy(m.pdu, pdu, DCH_UP);
+	c->heard = now;
+	umts_link_rx(&c->link, &m, now);
 }
 
 static void tick(struct umts_core *cores, struct umts_core *c, uint32_t now)
@@ -576,10 +596,11 @@ static void tick(struct umts_core *cores, struct umts_core *c, uint32_t now)
 		for (unsigned i = 0; i < 2; i++) if (c->side[i].step == UMTS_TURN) challenge(c, i);
 		if (c->link.failed) { end(c, UMTS_GONE); break; }
 #ifdef TOWER_HOST	/* internet through the PC (tower_host.h): its next packet for this phone; the space is free outside of umts_link_rx() */
-		if (sub(c)->nsapi && !c->link.hold && umts_link_room(&c->link, TOWER_HOST_MTU)) {
+		const size_t most = c->link.fast || TOWER_HOST_MTU < 576 ? TOWER_HOST_MTU : 576;	/* (576: 0.15 s on the FACH) */
+		if (sub(c)->nsapi && !c->link.hold && umts_link_room(&c->link, most)) {
 			uint8_t ue[4];
 			memcpy(ue, c->net->ue_ip, 4), ue[3] = (uint8_t)(ue[3] + c->side[UMTS_PS].who);
-			packet_down(c, c->link.work, tower_host_down(ue, c->link.work, TOWER_HOST_MTU));
+			packet_down(c, c->link.work, tower_host_down(ue, c->link.work, most));
 		}
 #endif
 		/* Its session is over (mobile data switched off), bearer 5 is still there: a phone may send on it without end, and a call has no place beside it.

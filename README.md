@@ -46,7 +46,7 @@ phone and as the cell. This is where it stands today:
 | **Get data** | 🟡 | ✅ | ✅ | ✅ | ⬜ | ✅ |
 | **SMS (send, receive)** | ⬜ | ✅ | 🟡 | ✅ | ⬜ | ✅ |
 | **Phone call** | ⬜ | 🟡 | ⬜ | ⬜ | 🟡 | 🟡 |
-| **All features** | **0 %** | **58 %** | **77 %** | **79 %** | **14 %** | **80 %** |
+| **All features** | **0 %** | **67 %** | **77 %** | **79 %** | **14 %** | **80 %** |
 
 ✅ works with equipment we did not build · 🟡 partly, or only between our own boards · ⬜ not yet
 
@@ -60,14 +60,14 @@ phone and as the cell. This is where it stands today:
 
 | | 3G phone | 3G cell | 4G phone | 4G cell | 5G phone | 5G cell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Confirmed** | **0 of 11** | **7 of 12** | **10 of 13** | **11 of 14** | **2 of 14** | **12 of 15** |
+| **Confirmed** | **0 of 11** | **8 of 12** | **10 of 13** | **11 of 14** | **2 of 14** | **12 of 15** |
 | Find the cell / be found | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Read / send the cell's settings | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Sign in with a SIM | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | Encryption | ⬜ | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | IP address | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | Ping and DNS | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| Internet (UDP, TCP) | ⬜ | 🟡 | ✅ | ✅ | ⬜ | ✅ |
+| Internet (UDP, TCP) | ⬜ | ✅ | ✅ | ✅ | ⬜ | ✅ |
 | SMS | ⬜ | ✅ | 🟡 | ✅ | ⬜ | ✅ |
 | Phone calls | ⬜ | 🟡 | ⬜ | ⬜ | 🟡 | 🟡 |
 | Comes back after a lost link | ⬜ | 🟡 | ✅ | ✅ | 🟡 | ✅ |
@@ -89,10 +89,12 @@ phone and as the cell. This is where it stands today:
 - **5G cell:** the modem held a link for 12 minutes, 726 of 726 pings, 3 to 5 kB/s down. 20 and 30 MHz are only announced: all
   it sends and hears fits in 10 MHz.
 - **3G cell:** tested with one Android phone. Two boards (one sends, one hears): signed in after 4 s; text messages both ways;
-  3,022 blocks from the phone read and 31 broken in 5 minutes. Calls, without encryption only: 3 of 3 to the phone, 2 of 3 from
-  it (once the second board did not find the phone on the call's channel). Internet is slow: the phone's own traffic fills the
-  line, a ping beside it takes 8 to 15 s, and a web page did not load. One board alone, no PSRAM needed: sign-in after 8 s,
-  encryption, text messages and the phone's TCP connections, no calls; 1,028 blocks from the phone read and none broken in 2
+  3,022 blocks from the phone read and 31 broken in 5 minutes. Calls, without encryption only: 4 of 4 to the phone, 3 of 4 from
+  it (once the second board did not find the phone on the call's channel). Internet on a data channel of its own: 24.5 kB/s down
+  over 40 s and up to 5.8 kB/s up, 3 of 3 small web pages after 1 s each, pings 0.1 to 0.4 s; right after the sign-in, while
+  the phone's apps catch up, a ping took up to 7.6 s. One phone at a time on that channel; a full website in a browser is not
+  tried yet. One board alone, no PSRAM needed: sign-in after 8 s, encryption, text messages, no calls, and slow internet: about
+  0.6 kB/s up, which the phone's own apps fill; 1,028 blocks from the phone read and none broken in 2
   minutes. How hot it gets depends on the board: 51 C after 2 minutes on one, on another 95 C after 80 s, where a run stops.
   Measured with older test programs only: 12 minutes on one link, and that phone together with our own. The far end of a call is
   a program on a PC.

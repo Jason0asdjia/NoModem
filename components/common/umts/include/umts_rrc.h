@@ -24,17 +24,18 @@ enum { UMTS_SAME_SERVICE_AREA = 4 };		/* CellUpdateCause: back in the service ar
 enum { UMTS_CCCH_BITS = 166 };			/* a message on the RACH's common channel, with its padding */
 enum { UMTS_SRB_CMD = 2, UMTS_SRB_NAS = 3, UMTS_SRB_LOW = 4 /* text messages: "SAPI 3" */, UMTS_RB_DATA = 5 };	/* bearers: 0, 1 without acknowledgements, 2 to 4 with, 5 packets */
 
-/* The call's dedicated channel: the cell's primary scrambling code; the phone's long scrambling code (the PRACH's number: the ear's table serves);
- * the downlink code of length 128 (free beside the common channels: wcdma_dl.c). */
-enum { UMTS_PSC = 173, UMTS_UL_CODE = 16 * UMTS_PSC, UMTS_DL_CODE = 4 };
+/* The dedicated channel: the cell's primary scrambling code; the phone's long scrambling code (the PRACH's number: the ear's table serves).
+ * The downlink codes (dch.h) are free beside the common channels: wcdma_dl.c. */
+enum { UMTS_PSC = 173, UMTS_UL_CODE = 16 * UMTS_PSC };
 
 /* What the bearers of UMTS_SETUP and UMTS_BEARER_SETUP say, and both ends do. */
-enum { UMTS_WINDOW = 32, UMTS_POLL_MS = 300, UMTS_STATUS_MS = 200, UMTS_TRIES = 40 };
+enum { UMTS_WINDOW = 32, UMTS_POLL_MS = 300, UMTS_STATUS_MS = 200, UMTS_TRIES = 40, UMTS_FAST_WINDOW = 128, UMTS_FAST_POLL_MS = 120 /* the cell's */, UMTS_FAST_STATUS_MS = 50 /* bearer 5 on a dedicated channel, down; both ways */ };
 
 struct umts_identity { uint8_t bits, raw[12]; };	/* "initial UE identity" as it is in the message: the answer names the same bits */
 struct umts_rrc {
 	uint8_t kind, transaction;
 	bool speech;			/* bearer setup: the three bearers of a call (dch.h), to the dedicated channel */
+	bool fast;			/* bearer setup: the packets' bearer on a dedicated channel */
 	bool big;			/* bearer setup: the second block size of SIB5 on the RACH, 360 bits */
 	bool deaf;			/* read, bearer setup: one with which a commercial phone drops all packets down: see bearer_setup() */
 	uint8_t cause;			/* establishment, cell update, release, reject, failure */

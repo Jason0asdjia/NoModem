@@ -39,7 +39,9 @@ struct umts_core {
 	umts_uea uea;			/* NULL: the cell orders no cipher */
 	void (*random)(void *to, size_t size);
 	bool big;			/* data in blocks of 360 bits: only if SIB5 announces them as the second size, and the ear can read them */
-	bool on_dch;			/* to read: this one is on the call's dedicated channel. Its bearers' blocks are then those of umts_dch.h: the owner turns
+	bool fast;			/* set by the owner at any time: a packet bearer that is set up now gets a dedicated channel.
+					 * link.fast: it has it. Its blocks: umts_link_data(), umts_core_data() */
+	bool on_dch;			/* to read: this one is on a dedicated channel. Its other bearers' blocks are then those of umts_dch.h: the owner turns
 					 * them, and gives the phone's back as RACH blocks */
 	bool call_off;			/* set by the owner at any time: no channel for a call now (it is taken, or the cipher is on: speech has none here) */
 	uint8_t call;			/* to read: enum umts_call; */
@@ -49,6 +51,7 @@ struct umts_core {
 	uint8_t state;
 	uint8_t cause;			/* why the last phone was refused (24.008) */
 	uint8_t strangers;		/* refused because the card is none of ours */
+	uint8_t refused;		/* the phone refused the dedicated channel for packets: its cause + 1 (25.331 10.3.3.13) */
 	struct umts_side side[2];
 	struct umts_link link;
 	/* Inside. */
@@ -73,6 +76,8 @@ void umts_core_rx(struct umts_core *cores, unsigned n, const uint8_t block[UMTS_
 /* The next FACH block; false: nothing to send. To be asked every 10 ms: the clock runs in here. */
 bool umts_core_tx(struct umts_core *cores, unsigned n, uint32_t now, uint8_t block[UMTS_BLOCK]);
 void umts_core_release(struct umts_core *c, uint32_t now);
+void umts_core_data(struct umts_core *c, const uint8_t *pdu, uint32_t now);	/* a block of DCH_UP bytes from the packets' dedicated channel */
+void umts_core_lost(struct umts_core *c, uint32_t now);				/* the phone on it is gone: the connection ends, on the common channel */
 /* A call for the phone with this number, from that one: it is paged, asked (SETUP) and rings. 0, -ENOENT: none of our cards, -EBUSY: there is a call. */
 int umts_core_call(struct umts_core *c, const char *to, const char *from);
 void umts_core_hangup(struct umts_core *c);	/* the far end ends this connection's call, or gives up calling */

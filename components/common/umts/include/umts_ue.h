@@ -23,6 +23,7 @@ struct umts_ue {
 	void (*ip_in)(void *context, const uint8_t *ip, size_t size);
 	void (*text_in)(void *context, const char *from, const char *text);
 	void *context;
+	bool dch;			/* it can have a dedicated channel for packets (its owner then turns umts_link_data()'s blocks); else it refuses one */
 	const char *apn;		/* length-prefixed labels ("\3lab"), NULL: the network's own choice */
 	/* To read. */
 	uint8_t state;

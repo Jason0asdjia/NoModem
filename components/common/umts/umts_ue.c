@@ -271,13 +271,14 @@ static void deliver(void *context, unsigned rb, uint8_t *sdu, size_t size)
 	switch (r.kind) {
 	case UMTS_DOWNLINK_TRANSFER: nas_in(u, r.domain, umts_rrc_nas(sdu, &r), r.nas_size); break;
 	case UMTS_BEARER_SETUP:
+		if (r.fast && !u->dch) { (void)send(u, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_BEARER_FAILURE, .transaction = r.transaction}); break; }
 		if (r.speech) {						/* the call's bearers: to the dedicated channel; a call that came rings and is answered */
 			u->speech = true;
 			(void)send(u, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_BEARER_COMPLETE, .transaction = r.transaction, .start[UMTS_PS] = umts_link_start(&u->link)});
 			if (u->call_head & 8) say(u, UMTS_CC_ALERTING, 0, NULL), say(u, UMTS_CC_CONNECT, 0, NULL), u->call = UMTS_CALL_RINGING;
 			break;
 		}
-		u->link.data = true, u->online = u->session, u->mute = r.deaf, u->link.big = r.big;
+		u->link.data = true, u->online = u->session, u->mute = r.deaf, u->link.big = r.big, u->link.fast = r.fast;
 		r = (struct umts_rrc){.kind = UMTS_BEARER_COMPLETE, .transaction = r.transaction, .start[UMTS_PS] = umts_link_start(&u->link)};
 		umts_cipher_data(&u->link, r.start[UMTS_PS]);
 		(void)send(u, UMTS_SRB_CMD, &r);
@@ -423,7 +424,7 @@ void umts_ue_cell(struct umts_ue *u, int mcc, int mnc, int mnc_digits, unsigned 
 
 void umts_ue_init(struct umts_ue *u, const struct s3_softsim_profile *sim, struct s3_softsim_sequence *sequence)
 {
-	*u = (struct umts_ue){.uia = u->uia, .uea = u->uea, .ip_in = u->ip_in, .text_in = u->text_in, .context = u->context, .apn = u->apn, .sim = sim, .sequence = sequence};
+	*u = (struct umts_ue){.uia = u->uia, .uea = u->uea, .ip_in = u->ip_in, .text_in = u->text_in, .context = u->context, .dch = u->dch, .apn = u->apn, .sim = sim, .sequence = sequence};
 	u->link.uia = u->uia, u->link.uea = u->uea, u->link.deliver = deliver, u->link.context = u;
 	umts_link_reset(&u->link, false);
 }

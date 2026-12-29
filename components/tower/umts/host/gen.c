@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* A cell that sends all the time and a phone, for the hearing board (apps/umts_cell/main/ear.c) on the made-up cable (board.h): random access messages
  * at the places the cell allows, then from the third second on a call's dedicated channel (25.211 5.2.1.1, 25.213 4.2.1, 4.3.2.2) with speech frames and
- * signalling for 2.5 s, then messages again. What the ear must say goes to the console in its own words.
+ * signalling for 2.5 s, then messages again. What the ear must say goes to the console in its own words. With PACKETS=1: a channel of packets' blocks and signalling.
  * With PAIR=<dB>: for a cell on one board: a shop phone and our own at once, a chip apart, the shop phone so much stronger. */
 #include "../../../common/umts/dch.c"	/* its rate matching, the other way round */
 #include "board.h"
@@ -18,18 +18,26 @@ static uint32_t bank[16384] __attribute__((aligned(16))), up[BANK + 16];
 
 static uint64_t samples(uint64_t chip) { return (chip * 125 + 11) / 12; }
 static void *room(size_t n) { return heap_caps_malloc(n, 0); }
-static void expect(char kind, const uint8_t *b, unsigned size) { char line[120]; sdr_console_write(line, (size_t)umts_line_hex(line, kind, b, size)); }
+static void expect(char kind, const uint8_t *b, unsigned size) { char line[2 * DCH_UP + 8]; sdr_console_write(line, (size_t)umts_line_hex(line, kind, b, size)); }
 
-/* The call: the 600 data bits (each repeated so often that there are 600) and the format of frame f. */
+static const struct dch_cfg *cfg = &dch_up[DCH_CALL];
+/* The call: the 1200 data bits (each repeated so often that there are 1200) and the format of frame f. */
 static unsigned speech, signalling;
+static uint8_t frames_before[DCH_UP];	/* packets: the last frame's block */
 static uint8_t frame[32], block[20];
-static unsigned data(unsigned f, uint8_t out[600])
+static unsigned data(unsigned f, uint8_t out[DCH_FRAME])
 {
-	static uint8_t x[DCH_TRCHS][DCH_TTI];
+	static uint8_t x[DCH_TRCHS][2 * DCH_TTI];
 	uint8_t y[DCH_FRAME + 100], z[DCH_FRAME];
 	struct plan p;
 	unsigned n = 0;
-	if (f % 2 == 0) {
+	if (cfg != dch_up) {
+		uint8_t b[DCH_UP];
+		if (speech && f > CALL) expect('d', frames_before, DCH_UP);
+		speech = f + 1 < CALL_END && rand() % 4096 < 3000;		/* (the last one's would not be told) */
+		for (int i = 0; i < DCH_UP; i++) b[i] = (uint8_t)(rand() >> 7);
+		memcpy(frames_before, b, DCH_UP), memset(x[0], 0, sizeof(x[0])), (void)wcdma_encode(b, 8 * DCH_UP, 16, 2, x[0]);
+	} else if (f % 2 == 0) {
 		uint8_t b[DCH_TRCHS][20] = {0};
 		speech = f / 2 % 16 == 15 ? 0 : f / 2 % 8 == 7 ? 1 : 2;
 		for (int i = 0; i < 32; i++) frame[i] = (uint8_t)(rand() >> 7);
@@ -37,9 +45,9 @@ static unsigned data(unsigned f, uint8_t out[600])
 		frame[0] = (uint8_t)((speech == 2 ? 7 : 8) << 3 | 4);
 		for (unsigned k = bits; k < 248; k++) frame[1 + k / 8] &= (uint8_t)~(0x80 >> k % 8);
 		for (unsigned i = 0, at = 0; i < 3 && speech; at += i ? 103 : 81, i++) {
-			const unsigned size = i ? (unsigned)dch_up.t[i].bits[1] : speech == 2 ? 81 : 39;
+			const unsigned size = i ? (unsigned)dch_up[0].t[i].bits[1] : speech == 2 ? 81 : 39;
 			for (unsigned k = 0; k < size; k++) b[i][k / 8] |= (uint8_t)((frame[1 + (at + k) / 8] >> (7 - (at + k) % 8) & 1) << (7 - k % 8));
-			memset(x[i], 0, sizeof(x[i])), (void)wcdma_encode(b[i], size, dch_up.t[i].crc, dch_up.t[i].rate, x[i]);
+			memset(x[i], 0, sizeof(x[i])), (void)wcdma_encode(b[i], size, dch_up[0].t[i].crc, dch_up[0].t[i].rate, x[i]);
 		}
 	} else if (speech) expect('h', frame, speech == 2 ? 32 : 6);
 	if (f % 4 == 0) {
@@ -47,10 +55,10 @@ static unsigned data(unsigned f, uint8_t out[600])
 		for (int i = 0; i < 19; i++) block[i] = (uint8_t)(rand() >> 7);
 		block[18] &= 0xf0, memset(x[3], 0, sizeof(x[3])), (void)wcdma_encode(block, 148, 16, 3, x[3]);
 	} else if (f % 4 == 3 && signalling) expect('u', block, 19);
-	const unsigned j = speech + 3 * signalling;
-	ul_plan(j, &p);
+	const unsigned j = speech + (cfg == dch_up ? 3U : 2U) * signalling;
+	ul_plan(cfg, j, &p);
 	for (unsigned i = 0; i < DCH_TRCHS; i++) {
-		const struct dch_trch *const t = &dch_up.t[i];
+		const struct dch_trch *const t = &cfg->t[i];
 		const unsigned col = column(t)[f % t->frames];
 		const int minus = 2 * abs(p.dn[i]), plus = 2 * p.n[i];
 		int e = p.dn[i] ? e_ini(p.n[i], p.dn[i], t->frames, col) : 1;
@@ -62,7 +70,7 @@ static unsigned data(unsigned f, uint8_t out[600])
 		}
 	}
 	for (unsigned k = 0; k < p.data; k++) z[k] = y[k % (p.data / 30U) * 30U + wcdma_col30[k / (p.data / 30U)]];
-	for (unsigned k = 0; k < 600; k++) out[k] = p.data ? z[k * p.data / 600] : 2;
+	for (unsigned k = 0; k < DCH_FRAME; k++) out[k] = p.data ? z[k * p.data / DCH_FRAME] : 2;
 	return j;
 }
 
@@ -70,15 +78,15 @@ static unsigned data(unsigned f, uint8_t out[600])
 static void channel(uint64_t first, unsigned n, uint32_t *w)
 {
 	static const uint8_t pilot[15] = {0x1f, 0x19, 0x2d, 0x09, 0x2b, 0x1f, 0x0f, 0x0b, 0x1d, 0x3f, 0x2d, 0x3b, 0x0b, 0x39, 0x39};	/* 25.211 Table 3 */
-	static uint8_t bits[600];
+	static uint8_t bits[DCH_FRAME];
 	static uint32_t tfci;
 	static uint64_t last = UINT64_MAX;
 	for (unsigned s = 0; s < n; s++) {
 		const uint64_t chip = (first + s) * 12 / 125;
 		const unsigned f = (unsigned)(chip / WCDMA_FRAME), i = (unsigned)(chip % WCDMA_FRAME), slot = i / 2560, k = i % 2560 / 256;
 		if (f != last) last = f, tfci = wcdma_tfci_word(data(CALL + f, bits));
-		const unsigned c = k < 6 ? pilot[slot] >> k & 1U : k < 8 ? tfci >> (2 * slot + k - 6) & 1U : slot & 1U, b = bits[i / 64];
-		const int d = b == 2 ? 0 : (b ^ (i >> 1 & 1U) ? -15 : 15), q = c ? -11 : 11, a = code.c1[i >> 5] >> (i & 31U) & 1U ? -9 : 9, wn = code.w[i >> 5] >> (i & 31U) & 1U ? -1 : 1;
+		const unsigned c = k < 6 ? pilot[slot] >> k & 1U : k < 8 ? tfci >> (2 * slot + k - 6) & 1U : slot & 1U, b = bits[i / 32];
+		const int d = b == 2 ? 0 : (b ^ (i >> 1 & 1U) ? -15 : 15), q = c ? -cfg->control : cfg->control, a = code.c1[i >> 5] >> (i & 31U) & 1U ? -9 : 9, wn = code.w[i >> 5] >> (i & 31U) & 1U ? -1 : 1;
 		w[s] = esp_sdr_tx_word((int16_t)(a * (d - q * wn)), (int16_t)(a * (q + d * wn)));		/* (d + j q) a (1 + j w) */
 	}
 }
@@ -150,4 +158,4 @@ static void pair(void *arg)
 	}
 }
 
-void app_main(void) { xTaskCreatePinnedToCore(getenv("PAIR") ? pair : generator, "gen", 0, NULL, 1, NULL, 0); }
+void app_main(void) { cfg += getenv("PACKETS") != NULL, xTaskCreatePinnedToCore(getenv("PAIR") ? pair : generator, "gen", 0, NULL, 1, NULL, 0); }

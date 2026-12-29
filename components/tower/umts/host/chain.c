@@ -23,15 +23,17 @@
 enum { bank_us = 400, frame_us = 10000, half_us = TURNS_HALF * frame_us, read_us = 31600 /* from the message's silence to its block, on the board */, talk_us = 3000000 };
 static struct way { const char *name; int loss /* % of messages, FACH and paging blocks */, ahead /* so far is the card's count beyond the cell's */, data /* then packets */, texts /* then, from idle, a text
 	each way */, big, cipher, blind /* our own phone: it sends without the AICH */, two /* phones: 1 together, 2 the second 5 s later */, call /* 1: the phone calls and hangs up, 2: it is called,
-	the far end hangs up, 3: an emergency call, 4: one asked for as a call, 5: a short number, 6: it calls and is gone */; } w;
+	the far end hangs up, 3: an emergency call, 4: one asked for as a call, 5: a short number, 6: it calls and is gone */, fast /* packets on a dedicated channel */,
+	refuses /* the phone cannot */, back /* after the packets: 1: it is quiet until the cell sends it away, 2: it is out of reach for 5 s; then a packet again */, rate /* 10 s of packets as fast as they go: 1 down,
+	2 up, 3 both */; } w;
 static int64_t now;					/* us; frame 0 begins at 0 */
 static int64_t chip_us(int64_t chip) { return chip * frame_us / 38400; }
 static uint32_t ms(void) { return (uint32_t)(now / 1000); }
 static bool lost(void) { return rand() % 100 < w.loss; }
 
-struct item { int64_t due; uint8_t size, b[UMTS_BLOCK]; bool dch; };
+struct item { int64_t due; uint8_t size, b[DCH_DOWN]; char kind; };	/* kind: umts_line.h's; down: r: on the FACH */
 struct queue { struct item at[256]; unsigned in, out; };
-static void push(struct queue *q, int64_t due, const uint8_t *b, unsigned size, bool dch) { struct item *const i = &q->at[q->in++ % 256]; i->due = due, i->size = (uint8_t)size, i->dch = dch, memcpy(i->b, b, size); }
+static void push(struct queue *q, int64_t due, const uint8_t *b, unsigned size, char kind) { struct item *const i = &q->at[q->in++ % 256]; i->due = due, i->size = (uint8_t)size, i->kind = kind, memcpy(i->b, b, size); }
 static struct item *pop(struct queue *q) { return q->out != q->in && q->at[q->out % 256].due <= now ? &q->at[q->out++ % 256] : NULL; }
 
 /* The phones: with two, the first obeys the AICH as a shop phone does, the second is our own: it knocks in the period's first half only and sends its
@@ -80,13 +82,14 @@ void umts_cell_said(const char *what, const uint8_t *b, unsigned size)
 	if (UMTS_TURNS) dark += turns_dark(coding) || (*what == 'p' && turns_page(coding - 1) != coding - 1);		/* it is not heard */
 	for (struct phone *q = ph; q < ph + phones; q++) {
 		uint32_t pi;
-		if (*what != 'p') { if (!lost()) push(&q->down, due, b, size, what[1] == 'd'); continue; }
+		if (*what != 'p') { if (!lost()) push(&q->down, due, b, size, *what == 'f' ? 'd' : what[1] == 'd' ? 'u' : 'r'); continue; }
 		if (wcdma_page_frame(strtoull(q->card.imsi, NULL, 10), coding - 1, &pi) == coding && cell.ring[coding % WCDMA_RING].pi == pi && !lost()) q->page_due = due, memcpy(q->page, b, 30);
 	}
 }
 
 /* The console: what the cell prints; the PC's side of the internet, which sends each UDP packet back to its phone. */
-static struct { uint8_t ip[1600], answer[2 + 1600]; size_t got, size, at; } net;
+static struct { uint8_t ip[1600], answer[2 + 1600]; size_t got, size, at; unsigned long up, down; } net;	/* up, down: bytes of whole packets, for the rate */
+static size_t make(uint8_t *ip, int protocol, size_t size, bool up);
 int64_t esp_timer_get_time(void) { return now; }
 void sdr_sleep_us(uint32_t us) { (void)us; }
 int sdr_console_getc(void) { return net.at < net.size ? net.answer[net.at++] : -1; }
@@ -94,6 +97,7 @@ int sdr_console_write(const char *s, size_t n)
 {
 	if (s[2] == '+') net.got = 0;
 	for (size_t i = 3; i + 1 < n && s[i] != '\n'; i += 2) { unsigned v = 0; sscanf(s + i, "%2x", &v), net.ip[net.got++ % sizeof(net.ip)] = (uint8_t)v; }
+	if (net.got >= 20 && net.got == (size_t)(net.ip[2] << 8 | net.ip[3])) net.up += net.got;
 	return n;
 }
 int sdr_console_printf(const char *fmt, ...)
@@ -104,13 +108,15 @@ int sdr_console_printf(const char *fmt, ...)
 	const int n = vsnprintf(s, sizeof(s), fmt, a);
 	va_end(a);
 	if (getenv("TRACE")) printf("%.3f %s", (double)now / 1e6, s);
-	if (!strcmp(s, "S\n") && !(ear_dch && ear_found)) ear_dch = true, ear_found = false, ear_since = now;
+	if ((!strcmp(s, "S\n") || !strcmp(s, "D\n")) && !(ear_dch && ear_found)) ear_dch = true, ear_found = false, ear_since = now;
 	if (!strncmp(s, "call ", 5) && s[6] == ' ') call_state = atoi(s + 7);
 	if (!strncmp(s, "text: from", 10)) snprintf(text_there, 6, "%s", strrchr(s, ':') + 2);
 	if (!strncmp(s, "ip?", 3)) {
 		const bool whole = net.got >= 28 && net.got == (size_t)(net.ip[2] << 8 | net.ip[3]) && net.ip[9] == 17 && net.got <= TOWER_HOST_MTU;
 		net.at = 0, net.size = 2 + (whole ? net.got : 0), net.answer[0] = (uint8_t)((net.size - 2) >> 8), net.answer[1] = (uint8_t)(net.size - 2);
 		memcpy(net.answer + 2, net.ip, net.size - 2), net.got = 0;
+		if (w.rate & 1 && phones == 1 && ph->u.online) net.size = 2 + make(net.answer + 2, 17, (size_t)atoi(s + 4), false), net.answer[0] = (uint8_t)((net.size - 2) >> 8), net.answer[1] = (uint8_t)(net.size - 2);
+		else
 		if (whole) memcpy(net.answer + 14, net.ip + 16, 4), memcpy(net.answer + 18, net.ip + 12, 4);
 	}
 	return n;
@@ -120,7 +126,7 @@ int sdr_console_printf(const char *fmt, ...)
 static int64_t listens, answer, seen;
 static bool asked;			/* a knock heard where it listens gets the answer */
 
-static void to_ear(struct phone *q, int64_t due) { const unsigned size = umts_block_size(q->block); if (lost()) lost_blocks++; else push(&up, due + rand() % 1000, q->block, size, false); }
+static void to_ear(struct phone *q, int64_t due) { const unsigned size = umts_block_size(q->block); if (lost()) lost_blocks++; else push(&up, due + rand() % 1000, q->block, size, 'r'); }
 
 /* True when its message has just ended: messages() says what the ear makes of it. */
 static bool knocks(void)
@@ -151,20 +157,25 @@ static void messages(struct phone **sent, int n)
 }
 
 /* The radio with an ear that hears all the time: every chance to knock, each 16 ms, is answered; the message lasts 20 ms; the block goes through the PC.
- * On the call's channel: a block in each interval of 40 ms, and the ear's word twice a second. */
+ * On the dedicated channel: a signalling block in each interval of 40 ms, one of packets in each frame, and the ear's word twice a second. */
 static void always(void)
 {
 	char line[64];
-	uint8_t d[UMTS_DCH];
-	if (ear_dch && p->u.speech) ear_found = true;
+	uint8_t d[UMTS_BODY];
+	const bool there = (p->u.speech || p->u.link.fast) && !p->gone;
+	if (ear_dch && there) ear_found = true;
 	else if (ear_dch && (ear_found || now - ear_since > 5000000)) ear_dch = false;
-	if (p->u.speech && !p->sending) {
+	if (there && !p->sending) {
+		if (now / frame_us != (now - bank_us) / frame_us && umts_link_data(&p->u.link, ms(), d)) {
+			if (ear_dch && !lost()) push(&up, now + frame_us + 3000, d, DCH_UP, 'd');
+			else lost_blocks++;
+		}
 		if (ear_dch && now / 500000 != (now - bank_us) / 500000) line[umts_line_end(line, sprintf(line, "v 20")) - 1] = 0, umts_cell_line(line, ms());
 		if (now / 40000 == p->at / 40000 || (p->at = now, !umts_ue_tx(&p->u, ms(), p->block)) || !umts_dch_from(p->block, p->u.link.crnti, d)) return;
 		blocks++;
-		if (ear_dch && !lost()) push(&up, now + 45000, d, UMTS_DCH, true);
+		if (ear_dch && !lost()) push(&up, now + 45000, d, UMTS_DCH, 'u');
 		else lost_blocks++;
-	} else if (!p->sending && now / frame_us != p->at / frame_us && (p->at = now, umts_ue_tx(&p->u, ms(), p->block))) p->sending = true, blocks++, p->next = (now / 16000 + 1) * 16000 + 25333;
+	} else if (!p->sending && !p->gone && now >= p->next + 25000 /* a phone needs so long between two messages: 16 a second at most, measured */ && now / frame_us != p->at / frame_us && (p->at = now, umts_ue_tx(&p->u, ms(), p->block))) p->sending = true, blocks++, p->next = (now / 16000 + 1) * 16000 + 25333;
 	else if (p->sending && now >= p->next) {
 		p->sending = false;
 		if (ear_dch) lost_blocks++;
@@ -177,22 +188,27 @@ static unsigned added(const uint8_t *q, size_t n, unsigned s) { for (size_t i = 
 static void ip_in(void *context, const uint8_t *ip, size_t size)	/* as strict as a real one: address, length, checksum */
 {
 	struct phone *const q = context;
+	net.down += size;
 	if (size >= 28 && ip[0] == 0x45 && (size_t)(ip[2] << 8 | ip[3]) == size && !memcmp(ip + 16, q->u.ip, 4) && added(ip, 20, 0) == 0xffff) q->came = (unsigned)size;
 }
 static void text_at_phone(void *context, const char *from, const char *text) { (void)context, (void)from, snprintf(text_there, 6, "%s", text); }
 /* A ping of the cell (protocol 1), or a UDP packet to a place outside (17). */
-static int packet(int protocol, size_t size)
+static size_t make(uint8_t *ip, int protocol, size_t size, bool up)
 {
-	static uint8_t ip[1500];
 	unsigned s;
-	memset(ip, 0, sizeof(ip));
+	memset(ip, 0, size);
 	memcpy(ip, (const uint8_t[]){0x45, 0, (uint8_t)(size >> 8), (uint8_t)size, 0, 1, 0, 0, 64, (uint8_t)protocol}, 10);
-	memcpy(ip + 12, p->u.ip, 4), memcpy(ip + 16, protocol == 1 ? (const uint8_t[]){10, 45, 0, 1} : (const uint8_t[]){192, 0, 2, 7}, 4);
+	memcpy(ip + (up ? 12 : 16), up ? p->u.ip : ph->u.ip, 4), memcpy(ip + (up ? 16 : 12), protocol == 1 ? (const uint8_t[]){10, 45, 0, 1} : (const uint8_t[]){192, 0, 2, 7}, 4);
 	s = ~added(ip, 20, 0), ip[10] = (uint8_t)(s >> 8), ip[11] = (uint8_t)s;
 	if (protocol == 1) ip[20] = 8, s = ~added(ip + 20, size - 20, 0), ip[22] = (uint8_t)(s >> 8), ip[23] = (uint8_t)s;
 	else ip[21] = 7, ip[23] = 7, ip[24] = (uint8_t)((size - 20) >> 8), ip[25] = (uint8_t)(size - 20);
+	return size;
+}
+static int packet(int protocol, size_t size)
+{
+	static uint8_t ip[1500];
 	p->came = 0;
-	return umts_ue_send_ip(&p->u, ip, size);
+	return umts_ue_send_ip(&p->u, ip, make(ip, protocol, size, true));
 }
 static const struct { int protocol; unsigned size; } packets[] = {{1, 84}, {17, 100}, {1, 576}, {17, 1500} /* too long to come back: it must only not be in the way */, {17, 576}, {1, 84}};
 enum { n_packets = sizeof(packets) / sizeof(packets[0]) };
@@ -218,11 +234,22 @@ static int live(void)
 	}
 	if (now - p->since > (w.data ? 90000000 : 40000000)) return -1;
 	const bool rested = idle && now - p->since > 1000000;
-	if (w.data) {
+	if (w.rate) {
+		if (p->step == 0) umts_ue_start(u, UMTS_WANT_DATA, ms()), go(1);
+		else if (p->step == 1) { if (u->online && now - p->since > 1000000) net.up = net.down = 0, go(2); }
+		else if (now - p->since > 10000000) return printf("  %.1f kB/s down, %.1f up\n", (double)net.down / 1e4, (double)net.up / 1e4), good;
+		else if (w.rate & 2) while (packet(17, 1400) == 0) { }
+	} else if (p->step >= 10) {			/* the packets are through; back again? */
+		if (p->step == 10 && w.back == 2) go(11), p->gone = true;
+		else if (p->step == 10 && idle) go(12), umts_ue_start(u, UMTS_WANT_DATA, ms());
+		else if (p->step == 11 && now - p->since > 5000000) go(10), p->gone = false, w.back = 1, umts_ue_lost(u, ms());
+		else if (p->step == 12 && !p->out) p->out = u->online && packet(1, 84) == 0;
+		else if (p->step == 12 && p->came == 84) return good;
+	} else if (w.data) {
 		if (p->step == 0) umts_ue_start(u, UMTS_WANT_DATA, ms()), go(1);
 		else if (p->step == 1) { if (u->online) go(2); }
 		else if (!p->out) p->out = packet(packets[p->step - 2].protocol, packets[p->step - 2].size) == 0;	/* else its store is full: later */
-		else if (p->came == packets[p->step - 2].size || packets[p->step - 2].size > 1400) { if (p->step - 1 == n_packets) return good; go(p->step + 1); }
+		else if (p->came == packets[p->step - 2].size || packets[p->step - 2].size > 1400) { if (p->step - 1 < n_packets) go(p->step + 1); else if (w.back) go(10); else return good; }
 	} else if (w.texts) {
 		if (p->step == 0 && rested) text_there[0] = 0, line("t 99910001 Hello"), go(1);
 		else if (p->step == 1 && !strcmp(text_there, "Hello")) go(2);
@@ -266,12 +293,12 @@ static int run(void)
 	memset(&up, 0, sizeof(up)), memset(ph, 0, sizeof(ph)), memset(&net, 0, sizeof(net));
 	now = listens = answer = seen = 0, umts_cell_heard = 0, call_state = 0, ear_dch = ear_found = false;
 	if (umts_cell_cards(cards) != phones) exit(2);
-	umts_cell_begin(&cell, &(struct umts_cell_set){.big = w.big, .cipher = w.cipher, .starts = 7});
+	umts_cell_begin(&cell, &(struct umts_cell_set){.big = w.big, .cipher = w.cipher, .fast = w.fast, .starts = 7});
 	for (p = ph; p < ph + phones; p++) {
 		for (int i = 0; i < 32; i++) p->seq.slots[i] = (uint64_t)w.ahead;
 		p->start = p->done = p->at = -1, p->res = -2, p->blind = w.blind || p > ph;
 		hex(KEY, p->card.key), hex(OPC, p->card.opc), strcpy(p->card.imsi, p > ph ? "999700000000002" : "999700000000001");
-		p->u.uia = umts_f9, p->u.uea = umts_f8, p->u.ip_in = ip_in, p->u.text_in = text_at_phone, p->u.context = p;
+		p->u.uia = umts_f9, p->u.uea = umts_f8, p->u.ip_in = ip_in, p->u.text_in = text_at_phone, p->u.context = p, p->u.dch = !w.refuses;
 		umts_ue_init(&p->u, &p->card, &p->seq), umts_ue_cell(&p->u, 999, 70, 2, 8);
 	}
 	for (uint32_t k = 0; now < 240000000; k++) {
@@ -280,10 +307,10 @@ static int run(void)
 			while ((int32_t)(filled - (k + 2) / WCDMA_FRAME_BANKS) < 4) coding = filled, umts_cell_frame(filled++, ms());
 			if (k == 0) wcdma_dl_start(&cell, 0);
 			(void)tower_host_down((const uint8_t[4]){0}, NULL, 0);
-			char l[2 * UMTS_BIG + 8];
+			char l[2 * DCH_UP + 8];
 			for (struct item *i; (i = pop(&up));) {
 				if (UMTS_TURNS) { umts_cell_up(i->b, i->size, ms()); continue; }
-				umts_line_hex(l, i->dch ? 'u' : 'r', i->b, i->size), l[strlen(l) - 1] = 0;
+				umts_line_hex(l, i->kind, i->b, i->size), l[strlen(l) - 1] = 0;
 				if (!umts_cell_line(l, ms())) exit(3);
 			}
 			round = now + 5000 + rand() % 3000;
@@ -308,9 +335,15 @@ static int run(void)
 		for (p = ph; p < ph + phones; p++) {
 			for (struct item *i; (i = pop(&p->down));) {
 				uint8_t d[UMTS_BLOCK] = {0};
+				if (i->kind == 'd') {
+					struct umts_mac m = {.rb = UMTS_RB_DATA, .size = DCH_DOWN};
+					memcpy(m.pdu, i->b, sizeof(m.pdu));
+					if (!p->gone && p->u.link.fast) umts_link_rx(&p->u.link, &m, ms());
+					continue;
+				}
 				memcpy(d, i->b, i->size), d[UMTS_BIG] = i->size;
-				if (i->dch) umts_dch_to(i->b, true, p->u.link.crnti, d);
-				if (!p->gone && (!i->dch || p->u.speech)) umts_ue_rx(&p->u, d, ms());
+				if (i->kind == 'u') umts_dch_to(i->b, true, p->u.link.crnti, d);
+				if (!p->gone && (i->kind == 'r' || p->u.speech || p->u.link.fast)) umts_ue_rx(&p->u, d, ms());
 			}
 			if (p->page_due && p->page_due <= now) p->page_due = 0, (void)umts_ue_paged(&p->u, p->page, ms());
 			if (p->start < 0 || p->gone) { }
@@ -357,6 +390,16 @@ int main(int argc, char **argv)
 		{.name = "  asked for as a call (EMERGENCY SETUP): refused", .call = 4},
 		{.name = "  a short number by an ordinary SETUP: refused", .call = 5},
 		{.name = "the phone calls and is gone: the cell ends the call", .call = 6},
+		{.name = "packets on a dedicated channel", .data = 1, .big = 1, .fast = 1},
+		{.name = "  5 % lost, with the cipher", .loss = 5, .data = 1, .big = 1, .cipher = 1, .fast = 1},
+		{.name = "  a phone that cannot: on the common channels", .data = 1, .big = 1, .fast = 1, .refuses = 1},
+		{.name = "  quiet for 30 s, then a packet again", .data = 1, .big = 1, .fast = 1, .back = 1},
+		{.name = "  out of reach for 5 s, then a packet again", .data = 1, .big = 1, .fast = 1, .back = 2},
+		{.name = "the rate, down: the common channels", .big = 1, .rate = 1},
+		{.name = "  up", .big = 1, .rate = 2},
+		{.name = "  a dedicated channel: down", .big = 1, .fast = 1, .rate = 1},
+		{.name = "  both at once", .big = 1, .fast = 1, .rate = 3},
+		{.name = "  1 % lost, both at once", .loss = 1, .big = 1, .fast = 1, .rate = 3},
 #endif
 	};
 	if (argc > 1 && !strcmp(argv[1], "bch")) {
@@ -377,6 +420,7 @@ int main(int argc, char **argv)
 		if (only >= 0 && i != only) continue;
 		w = ways[i], blocks = lost_blocks = refusals = dark = both = 0;
 		for (int r = 0; r < runs; r++) {
+			w = ways[i];
 			srand((unsigned)(100 * i + r + 1));
 			const int took = run();
 			ok += took >= 0, sum += took < 0 ? 0 : took;

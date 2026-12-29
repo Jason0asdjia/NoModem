@@ -2,3 +2,6 @@
 CONFIG_UMTS_CELL_HEAR=y
 # The receiver holds core 1 with interrupts off for as long as it hears: the interrupt watchdog watches core 0 only.
 # CONFIG_ESP_INT_WDT_CHECK_CPU1 is not set
+# As sdkconfig.alone: fast RAM.
+CONFIG_SPI_FLASH_ROM_IMPL=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y

@@ -138,7 +138,7 @@ static int repeated(const uint8_t *x, int n, int more, uint8_t *out)
 
 static void put(uint8_t *out, int at, unsigned bit) { if (bit) out[at >> 3] |= (uint8_t)(1U << (at & 7)); }
 
-void wcdma_frame_code(struct wcdma_frame *fr, uint32_t frame, const uint8_t bch[31], const uint8_t *pch, const uint8_t *fach, int fach_bits, uint32_t pi, const uint8_t *dpch)
+void wcdma_frame_code(struct wcdma_frame *fr, uint32_t frame, const uint8_t bch[31], const uint8_t *pch, const uint8_t *fach, int fach_bits, uint32_t pi, const struct dch_cfg *dpch)
 {
 	uint8_t x[2 * (WCDMA_FACH_BIG + 24)], m[1080];
 	const bool big = fach && fach_bits == WCDMA_FACH_BIG;
@@ -156,12 +156,7 @@ void wcdma_frame_code(struct wcdma_frame *fr, uint32_t frame, const uint8_t bch[
 	for (int col = 0, i = 0; col < 30; col++)
 		for (int row = 0; row < 36; row++, i++) put(fr->sccpch, 80 * (i / 72) + 8 + i % 72, m[row * 30 + wcdma_col30[col]]);
 	for (int k = 0; k < 120; k++) put(fr->sccpch, 80 * (k / 8) + k % 8, word >> (k & 31) & 1U);
-	memset(fr->dpch, 0, sizeof(fr->dpch)), memset(fr->dpch_on, 0, sizeof(fr->dpch_on));
-	fr->dpch_there = !UMTS_TURNS && dpch;
-	for (int k = 0; fr->dpch_there && k < 600; k++) {
-		if (dpch[k] == 1) put(fr->dpch, k, 1);
-		if (dpch[k] != 2) put(fr->dpch_on, k >> 1, 1);
-	}
+	fr->dpch_there = !UMTS_TURNS && dpch, fr->dpch_code = dpch && dpch->sf == 8 ? 0xf0f0f0f0U : 0;
 	fr->on = n != 0, fr->pi = pi, fr->frame = frame;
 }
 
@@ -179,7 +174,10 @@ static WCDMA_HOT void compose(struct wcdma_dl *c, uint32_t f, unsigned W)
 	enum { ROW = WCDMA_BANK_WORDS + 2 };
 	uint32_t *restrict y = c->y[0];
 	const uint32_t *const s_i = c->s_i, *const s_q = c->s_q, *ssch = NULL;
-	const uint8_t *data = NULL, *dp = NULL, *dp_on = NULL;
+	/* a bit for each 8 chips: their signs */
+	static const DRAM_ATTR uint32_t eight[16] = {0, 0xff, 0xff00, 0xffff, 0xff0000, 0xff00ff, 0xffff00, 0xffffff, 0xff000000, 0xff0000ff, 0xff00ff00, 0xff00ffff, 0xffff0000, 0xffff00ff, 0xffffff00, 0xffffffff};
+	const uint8_t *data = NULL, *dp = NULL;
+	uint32_t code = 0;
 	uint32_t n0 = 0, n1 = 0, x2 = 0, on2 = 0, x3 = 0, on3 = 0;
 	for (int i = 0; i < 6; i++) y[i * ROW] = y[i * ROW + WCDMA_BANK_WORDS];
 	for (int n = 1; n <= WCDMA_BANK_WORDS + 1; n++, W++) {
@@ -203,8 +201,8 @@ static WCDMA_HOT void compose(struct wcdma_dl *c, uint32_t f, unsigned W)
 			on3 = c->ai_on && j2 < 128 ? ~0U : 0, x3 = on3 ? -wcdma_parity(c->ai_sig & j2 >> 3) : DUMMY;
 			/* 4: the S-CCPCH on C(64,1) */
 			data = fr->on ? fr->sccpch : NULL;
-			/* 5: the dedicated channel on C(128,4): 16 chips +1, 16 chips -1, again and again */
-			dp = !UMTS_TURNS && fr->dpch_there ? fr->dpch : NULL, dp_on = fr->dpch_on;
+			/* 5: the dedicated channel, whatever its code */
+			dp = !UMTS_TURNS && fr->dpch_there ? c->dpch[f % 4U] : NULL, code = fr->dpch_code;
 		}
 		const uint32_t a = s_i[W], q = s_q[W], d = a ^ q, c2 = x2 ^ (on2 & -(W >> 1 & 1U)), c3 = x3 ^ (on3 & -((W >> 1 ^ W >> 2) & 1U));
 		uint32_t i1 = 0, q1 = 0, i4 = a ^ ~DUMMY, q4 = q ^ ~DUMMY, i5 = i4, q5 = q4;   /* off: with the other sign than 2 and 3 when they are off */
@@ -219,13 +217,9 @@ static WCDMA_HOT void compose(struct wcdma_dl *c, uint32_t f, unsigned W)
 			const uint32_t m0 = -(b & 1U), m1 = -(b >> 1 & 1U), t = (d & (m0 ^ m1)) ^ -(W & 1U);
 			i4 = a ^ t ^ m0, q4 = q ^ t ^ m1;
 		}
-		if (dp) {
-			const unsigned sy = W >> 2;
-			if (dp_on[sy >> 3] >> (sy & 7U) & 1U) {
-				const unsigned b = (unsigned)dp[sy >> 2] >> (2U * (sy & 3U));
-				const uint32_t m0 = -(b & 1U), m1 = -(b >> 1 & 1U), t = (d & (m0 ^ m1)) ^ 0xffff0000U;
-				i5 = a ^ t ^ m0, q5 = q ^ t ^ m1;
-			}
+		if (dp && dp[DCH_WORDS + (W >> 3)] >> (W & 7U) & 1U) {
+			const uint32_t m0 = eight[dp[W] & 15U], m1 = eight[dp[W] >> 4], t = (d & (m0 ^ m1)) ^ code;
+			i5 = a ^ t ^ m0, q5 = q ^ t ^ m1;
 		}
 		/* The sum of the five and the pilot, which counts twice. */
 		const uint32_t s = i1 ^ c2 ^ c3, u = MAJ(i1, c2 ^ a, c3 ^ a), v = MAJ(s, i4, i5);

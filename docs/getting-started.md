@@ -391,7 +391,7 @@ listener would have heard (`.build/calls/`, never part of the repository).
 > nobody by a call, and emergency calls are refused.**
 
 **One board or two.** One board alone sends and listens by turns: sign-in, text messages and slow data. For phone calls and
-faster data one board sends and a second one hears, each with its own cable to the phone, both on the PC's USB.
+usable internet one board sends and a second one hears, each with its own cable to the phone, both on the PC's USB.
 
 Run the scanner once on each board first: all of them use the crystal value it stores, and the cell does not start without one. Then:
 
@@ -417,8 +417,10 @@ What you type there goes to the cell. Start it with one line, up to two cards on
 s <seconds> <power step, 0 to 8> <barred, 0 or 1> <options> <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
 ```
 
-Options: 1 for larger data blocks (faster), 2 for encryption, 3 for both, 0 for none. **Phone calls work without encryption only** (options 0 or
-1), and with mobile data switched off on the phone. Start with a low power step.
+Options, add them up: 1 for larger data blocks (faster), 2 for encryption, and with two boards 4 for a data channel. **For internet on two boards
+use 5:** 24.5 kB/s down and 5.8 up with an Android phone. The channel comes with the phone's mobile data and goes after 30 quiet seconds; while one
+phone has it, a second one and calls wait. **Phone calls work without encryption only**, and with mobile data switched off on the phone.
+Start with a low power step.
 
 | Type | What |
 |---|---|

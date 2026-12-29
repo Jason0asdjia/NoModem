@@ -62,9 +62,13 @@ antenna and a PC are enough.
 | Item | Status |
 |---|---|
 | Cell on one board: sign-in, encryption, text messages | done with one Android phone, over a cable |
-| Cell on two boards: the same, and phone calls | done with one Android phone, over a cable: 3 of 3 calls to the phone, 2 of 3 from it |
+| Cell on two boards: the same, and phone calls | done with one Android phone, over a cable: 4 of 4 calls to the phone, 3 of 4 from it |
 | Calls from the phone, every time | open; once the hearing board did not find the phone on the call's channel, and the call was given up after 12 s |
-| Faster internet | open; the phone's connections come up, but a web page did not load |
+| Cell on two boards: internet | done with the same phone: 24.5 kB/s down, 5.8 kB/s up, small web pages after 1 s |
+| Internet: a full website in a browser, runs over 6 minutes | open |
+| Internet: a second phone at the same time | open; one phone has the data channel, and the hearing board hears no other meanwhile |
+| Internet on one board, at a usable speed | open; about 0.6 kB/s up |
+| Internet: faster still | open; down the code can be punctured (about 56 kB/s), up a turbo decoder is needed |
 | Cell on two boards without a PC between them | open; the PC carries the hearing board's lines |
 | Cell on one board: long runs | open; 2 minutes without a limit in sight on one board, on another the run ended at 95 C after 80 s |
 | Two commercial phones at once | open; one together with our own phone worked with an older test program |

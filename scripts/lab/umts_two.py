@@ -47,8 +47,9 @@ class Call:
 
 def from_cell(line):
     global call
-    if line == b'S':
-        with contextlib.suppress(OSError, TypeError): ear.write(b'S')
+    if line in (b'S', b'D'):
+        with contextlib.suppress(OSError, TypeError): ear.write(line)
+    if line.startswith(b'data: phone') and line.endswith(b' up'): net.uplink = int(line.split()[-2])   # its data channel: bytes a second
     if not line.startswith(b'call ') or len(line.split()) < 3 or not line.split()[1].isdigit(): return
     up = line.split()[2] == b'4'
     if up and not call: call = Call()
@@ -74,7 +75,7 @@ def listen():
             with contextlib.suppress(Exception): hear()
             continue
         for line in map(bytes.strip, lines):
-            if line[:2] in (b'r ', b'u ', b'v '): net.out.put(line + b'\n')
+            if line[:2] in (b'r ', b'u ', b'd ', b'v '): net.out.put(line + b'\n')
             elif line[:2] == b'h ': call and call.hear(int(line[2:4], 16))
             else: print(line.decode('ascii', 'replace'), flush=True)
 

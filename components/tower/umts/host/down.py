@@ -5,7 +5,7 @@ from the text of 3GPP TS 25.211 to 25.213 alone, no code or table of the cell: r
 first interleaver, rate matching, CRC. The turbo code is judged by coding what was read again: every parity bit must be there."""
 import array, math, sys
 
-PSC, SF, FIRST, DATA, BLOCKS = 173, 8, 120, 608, 4
+PSC, SF, FIRST, DATA, BLOCKS = 173, 8, 120, 608, 9
 SLOT = 5120 // SF                                                           # bits, of them behind the data: 8 power command, 8 TFCI, 16 pilot
 COL30 = [0, 20, 10, 5, 15, 25, 3, 13, 23, 8, 18, 28, 1, 11, 21, 6, 16, 26, 4, 14, 24, 19, 9, 29, 12, 2, 7, 22, 27, 17]
 PILOT = ('11 00 01 00 10 11 11 10 01 11 01 10 10 00 00', '10 10 01 00 01 10 00 00 10 11 01 11 00 11 11',
@@ -63,6 +63,7 @@ def constituent(bits):
 
 
 def turbo(bits):
+    if len(bits) > 5114: return turbo(bits[:len(bits) // 2]) + turbo(bits[len(bits) // 2:])        # 4.2.2.2: two code blocks (their number of bits is even)
     (z1, t1), (z2, t2) = constituent(bits), constituent([bits[k] for k in interleaver(len(bits))])
     return [b for three in zip(bits, z1, z2) for b in three] + t1 + t2
 
@@ -75,16 +76,20 @@ def conv3(bits):
     return out
 
 
-def matched(x, most, more):
-    """4.2.7.5 with 4.2.7.2.1.3: repetition."""
-    e, out = 1, []
+def punctured(x, most, less, e=1, a=2):
+    """4.2.7.5: x without the bits that are left out; with 4.2.7.2.1.3's parameters, or others."""
+    out = []
     for b in x:
-        e -= 2 * more
-        out.append(b)
-        while e <= 0:
-            out.append(b)
-            e += 2 * most
+        e -= a * less
+        out.append(None if e <= 0 else b)
+        if e <= 0: e += a * most
     return out
+
+
+def turbo_punctured(x, most, less):
+    """4.2.7.4 and 4.2.7.2.1.4: three sequences, the first is whole."""
+    y = x[::3], punctured(x[1::3], most // 3, (less + 1) // 2, most // 3, 2), punctured(x[2::3], most // 3, less // 2, most // 3, 1)
+    return [b for three in zip(*y) for b in three if b is not None]
 
 
 def bits_of(text, n=None): return [int(c) for c in ''.join(f'{b:08b}' for b in bytes.fromhex(text))][:n]
@@ -116,9 +121,9 @@ def chip(n):
     return complex(i, q) * complex(1, 1)                                    # the cell turns all by -45 degrees
 
 
-most = 3 * BLOCKS * 672 + 12
-total = most * 8 + 516 * 2                                                  # both channels' rate matching attribute is the same: bits a frame, in eighths
-share = most * 8 * 15 * DATA // total
+most = 3 * BLOCKS * 672 + (24 if BLOCKS > 7 else 12)
+total = most + 516 // 4 * 2                                                 # the signalling's rate matching attribute is twice the packets'
+share = most * 15 * DATA // total
 least, first_half = 9.0, []
 for f in range(1, len(sent) - 2):
     got = []
@@ -139,7 +144,7 @@ for f in range(1, len(sent) - 2):
         for a, b in zip(slot[FIRST:FIRST + 8] + slot[-16:], want[0] + want[1]): on.append(a * (1 - 2 * b) / level)
         word += slot[FIRST + 8:FIRST + 16]
         data += slot[:FIRST] + slot[FIRST + 16:-16]
-    # the TFCI's word: 25.212 Table 8's first five columns, M0 to M4: what matters here is under 10
+    # the TFCI's word: 25.212 Table 8's first five columns, M0 to M4: what matters here is under 20
     rows = [[n >> m & 1 for m in range(5)] for n in [*range(1, 16), *range(17, 32), 0, 16]]     # its rows count up in binary
     for k, a in enumerate(word): on.append(a * (1 - 2 * (sum(m * (tfci >> i & 1) for i, m in enumerate(rows[k % 32])) & 1)) / level)
     high = DATA // 2                                                        # the second interleaver: 30 columns, sent one after the other
@@ -147,13 +152,13 @@ for f in range(1, len(sent) - 2):
     for k, a in enumerate(data): frame[30 * (k % high) + COL30[k // high]] = a
     if n:
         blocks = [bits_of(b) for b in sent[f][4:4 + n]]
-        coded = matched(turbo([b for block in blocks for b in block + crc(block)]), most, share - most)
+        coded = turbo_punctured(turbo([b for block in blocks for b in block + crc(block)]), most, most - share)
         on += [a * (1 - 2 * b) / level for a, b in zip(frame, coded) if a is not None]
     if f % 4 == 0: interval = []
     if f >= 4: interval.append(frame[share:])
     if f % 4 == 3 and f > 4 and signals:
         block, each = bits_of(held, 148), len(interval[0])
-        coded = matched(conv3(block + crc(block)), 516, 4 * each - 516)
+        coded = [b for b in punctured(conv3(block + crc(block)), 516, 516 - 4 * each) if b is not None]
         on += [a * (1 - 2 * b) / level for k, b in enumerate(coded) if (a := interval[(0, 2, 1, 3)[k % 4]][k // 4]) is not None]
     least = min([least] + on)
     if min(on) < 0.4: sys.exit(f'frame {f}, format {tfci}: {sum(a < 0.4 for a in on)} of {len(on)} bits are not as the standard has them')

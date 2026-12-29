@@ -89,15 +89,17 @@ phone and as the cell. This is where it stands today:
 - **5G cell:** the modem held a link for 12 minutes, 726 of 726 pings, 3 to 5 kB/s down. 20 and 30 MHz are only announced: all
   it sends and hears fits in 10 MHz.
 - **3G cell:** tested with one Android phone. Two boards (one sends, one hears): signed in after 4 s; text messages both ways;
-  3,022 blocks from the phone read and 31 broken in 5 minutes. Calls, without encryption only: 4 of 4 to the phone, 3 of 4 from
-  it (once the second board did not find the phone on the call's channel). Internet on a data channel of its own: 24.5 kB/s down
-  over 40 s and up to 5.8 kB/s up, 3 of 3 small web pages after 1 s each, pings 0.1 to 0.4 s; right after the sign-in, while
-  the phone's apps catch up, a ping took up to 7.6 s. One phone at a time on that channel; a full website in a browser is not
-  tried yet. One board alone, no PSRAM needed: sign-in after 8 s, encryption, text messages, no calls, and slow internet: about
-  0.6 kB/s up, which the phone's own apps fill; 1,028 blocks from the phone read and none broken in 2
-  minutes. How hot it gets depends on the board: 51 C after 2 minutes on one, on another 95 C after 80 s, where a run stops.
-  Measured with older test programs only: 12 minutes on one link, and that phone together with our own. The far end of a call is
-  a program on a PC.
+  3,022 blocks from the phone read and 31 broken in 5 minutes. Calls, without encryption only: 5 of 5 to the phone, 4 of 5
+  from it (once the second board did not find the phone on the call's channel). Internet on a data channel of its own: 38 kB/s
+  down for one file over 40 s, up to 66 in all, and up to 5.8 kB/s up, 3 of 3 small web pages after 1 s each, pings 0.1 to 0.4
+  s; right after the sign-in, while the phone's apps catch up, a ping took up to 7.6 s. In the phone's own browser Hacker News
+  was complete after 3 to 8 s and a Wikipedia article could be read after 4 to 17 s, as much as the phone's apps left of the
+  line; the first article after the sign-in took 26 to 45 s, because the phone's apps and the browser itself load much else
+  then (at 24.5 kB/s, not measured again since). One phone at a time on that channel. One board alone, no PSRAM needed:
+  sign-in after 8 s, encryption, text messages, no calls, and slow internet: about 0.6 kB/s up, which the phone's own apps
+  fill; 1,028 blocks from the phone read and none broken in 2 minutes. How hot it gets depends on the board: 51 C after 2
+  minutes on one, on another 95 C after 80 s, where a run stops. Measured with older test programs only: 12 minutes on one
+  link, and that phone together with our own. The far end of a call is a program on a PC.
 - **3G phone:** for our own cell only: it signs in, gets an address, and its pings are answered (measured with an older test program).
 
 </details>

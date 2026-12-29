@@ -418,7 +418,7 @@ s <seconds> <power step, 0 to 8> <barred, 0 or 1> <options> <IMSI> <K, 32 hex di
 ```
 
 Options, add them up: 1 for larger data blocks (faster), 2 for encryption, and with two boards 4 for a data channel. **For internet on two boards
-use 5:** 24.5 kB/s down and 5.8 up with an Android phone. The channel comes with the phone's mobile data and goes after 30 quiet seconds; while one
+use 5:** 38 kB/s down and 5.8 up with an Android phone. The channel comes with the phone's mobile data and goes after 30 quiet seconds; while one
 phone has it, a second one and calls wait. **Phone calls work without encryption only**, and with mobile data switched off on the phone.
 Start with a low power step.
 

@@ -10,7 +10,7 @@ for f in sdr_os esp_heap_caps esp_phy_init esp_random esp_system esp_timer drive
 python3 "$cell/gen_dl20.py" dl.S; python3 "$umts/gen_k9.py" .; python3 "$cell/gen_code.py" code.c
 flags="-O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-pointer-sign -fno-strict-aliasing -D_GNU_SOURCE -DCONFIG_USE_SYSTEM_HEAP -Iinc -I$here -I$cell -I$umts/include -I$ue
  -I$c/common/sms/include -I$c/common/esp_sdr/include -I$c/common/board_xtal/include -I$c/common/lte_phy -I$c/common/lte_sec/include -I$c/modem/lte_ue -I$c/tower/core -I$c/tower/enb/pie/host -I$uicc/include -I$ss"
-host="-DTOWER_HOST=1 -DUMTS_PDUS=128 -DS3_LTE_RLC_SDU_BYTES="; one=578; two="1202 -DUMTS_BODY=82"	# as in the firmware: one board, two
+host="-DTOWER_HOST=1 -DUMTS_PDUS=256 -DUMTS_RX_PDUS=128 -DS3_LTE_RLC_SDU_BYTES="; one=578; two="1202 -DUMTS_BODY=82"	# as in the firmware: one board, two
 layers="$umts/dch.c $umts/umts_rrc.c $umts/umts_link.c $umts/umts_nas.c $umts/umts_sec.c $umts/wcdma.c $c/common/sms/sms.c $c/common/lte_sec/s3_lte_sec.c $ss/crypto/aes-internal.c $ss/crypto/aes-internal-enc.c
  $ss/milenage/milenage.c $ss/milenage/milenage_usim.c $c/modem/lte_ue/s3_softsim.c $uicc/utils/ss_profile.c $c/modem/lte_ue/s3_lte_dl.c"
 core="$umts/umts_core.c $cell/umts_cell.c $cell/wcdma_dl.c $cell/wcdma_sysinfo.c $c/tower/core/tower_attach.c $c/tower/core/tower_core.c $c/tower/core/tower_dl.c $c/tower/core/tower_host.c"

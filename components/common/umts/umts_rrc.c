@@ -126,14 +126,14 @@ static void acknowledged(struct walk *x, bool discard, bool fast)
 	(void)f(x, 6, fast ? 0x18 : 0x10); (void)f(x, 6, UMTS_POLL_MS / 10 - 1);	/* tp300 = 29 */
 	if (fast) (void)f(x, 3, 3);					/* with each 8th block */
 	(void)f(x, 2, 3);						/* with the last one, and the last again */
-	(void)f(x, 2, 0); (void)f(x, 1, 1); (void)f(x, 4, fast ? 5 : 3);	/* AM, in order, rw128 or rw32 */
+	(void)f(x, 2, 0); (void)f(x, 1, 1); (void)f(x, 4, fast ? 6 : 3);	/* AM, in order, rw256 or rw32 */
 	(void)f(x, 3, 4); (void)f(x, 6, (fast ? UMTS_FAST_STATUS_MS : UMTS_STATUS_MS) / 10 - 1); (void)f(x, 1, 1);	/* tsp50 or tsp200, tell of a hole */
 }
 
 /* SRB-InformationSetup of bearers 1 to 4. */
 static void signalling(struct walk *x)
 {
-	_Static_assert(UMTS_WINDOW == 32 && UMTS_FAST_WINDOW == 128 && UMTS_POLL_MS % 10 == 0 && UMTS_POLL_MS <= 550 && UMTS_STATUS_MS % 10 == 0 && UMTS_STATUS_MS <= 550 && UMTS_TRIES == 40, "the numbers below");
+	_Static_assert(UMTS_WINDOW == 32 && UMTS_FAST_WINDOW == 256 && UMTS_POLL_MS % 10 == 0 && UMTS_POLL_MS <= 550 && UMTS_STATUS_MS % 10 == 0 && UMTS_STATUS_MS <= 550 && UMTS_TRIES == 40, "the numbers below");
 	(void)f(x, 1, 1);						/* four */
 	for (unsigned rb = 1; rb <= 4; rb++) {
 		(void)f(x, 1, 0);					/* the next number */
@@ -177,8 +177,8 @@ static void combinations(struct walk *x, const struct dch_cfg *c, bool up)
 {
 	(void)f(x, 1, 0); (void)f(x, 2, 0); (void)f(x, 3, 2); (void)f(x, 10, c->tfcs - 1U);	/* complete, numbers of 6 bits */
 	for (unsigned j = 0; j < c->tfcs; j++) {
-		unsigned ctfc = 0, weight = 1;
-		for (unsigned i = 0; i < DCH_TRCHS; i++) if (c->t[i].tfs) ctfc += weight * c->tfc[j][i], weight *= c->t[i].tfs;
+		unsigned ctfc = up ? 0 : j, weight = 1;
+		for (unsigned i = 0; up && i < DCH_TRCHS; i++) if (c->t[i].tfs) ctfc += weight * c->tfc[j][i], weight *= c->t[i].tfs;
 		(void)f(x, 1, up); (void)f(x, 6, ctfc);
 		if (!up) continue;
 		(void)f(x, 1, 0); (void)f(x, 1, j < c->tfcs - 1U);

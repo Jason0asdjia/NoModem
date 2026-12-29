@@ -425,6 +425,6 @@ void umts_ue_cell(struct umts_ue *u, int mcc, int mnc, int mnc_digits, unsigned 
 void umts_ue_init(struct umts_ue *u, const struct s3_softsim_profile *sim, struct s3_softsim_sequence *sequence)
 {
 	*u = (struct umts_ue){.uia = u->uia, .uea = u->uea, .ip_in = u->ip_in, .text_in = u->text_in, .context = u->context, .dch = u->dch, .apn = u->apn, .sim = sim, .sequence = sequence};
-	u->link.uia = u->uia, u->link.uea = u->uea, u->link.deliver = deliver, u->link.context = u;
+	u->link.uia = u->uia, u->link.uea = u->uea, u->link.deliver = deliver, u->link.context = u, u->link.tx = u->store, u->link.id = 1;
 	umts_link_reset(&u->link, false);
 }

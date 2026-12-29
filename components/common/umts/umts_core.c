@@ -515,10 +515,12 @@ static void deliver(void *context, unsigned rb, uint8_t *sdu, size_t size)
 
 void umts_core_init(struct umts_core *cores, unsigned n, const struct tower_net *net, struct umts_sub *subs, unsigned count)
 {
+	static struct umts_pdu store[UMTS_PDUS];
+	memset(store, 0, sizeof(store));
 	for (unsigned i = 0; i < n; i++) {
 		struct umts_core *c = &cores[i];
 		*c = (struct umts_core){.uia = c->uia, .uea = c->uea, .random = c->random, .big = c->big, .fast = c->fast, .call_off = c->call_off, .net = net, .subs = subs, .count = (uint8_t)count};
-		c->link.uia = c->uia, c->link.uea = c->uea, c->link.deliver = deliver, c->link.context = c;
+		c->link.uia = c->uia, c->link.uea = c->uea, c->link.deliver = deliver, c->link.context = c, c->link.tx = store, c->link.id = (uint8_t)(i + 1);
 		umts_link_reset(&c->link, true);
 	}
 }

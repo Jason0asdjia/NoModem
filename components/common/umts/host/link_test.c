@@ -13,6 +13,7 @@ static int failures;
 static void check(bool ok, const char *what) { printf("  %-110s %s\n", what, ok ? "ok" : "FAIL"), failures += !ok; }
 
 static struct umts_link cell, phone;
+static struct umts_pdu store[2][UMTS_PDUS];
 static unsigned pending;			/* cipher changes that came before the last one was reached */
 static struct end { struct umts_link *l; unsigned got[UMTS_RBS], sent[UMTS_RBS], wrong; size_t size; uint8_t msg[UMTS_SDU]; } ends[2] = {{.l = &cell}, {.l = &phone}};
 
@@ -47,7 +48,7 @@ static void reset(void)
 	ends[0].wrong = ends[1].wrong = 0;
 	for (int i = 0; i < 2; i++) {
 		struct umts_link *l = ends[i].l;
-		l->uia = umts_f9, l->uea = umts_f8, l->deliver = deliver, l->context = &ends[i];
+		l->uia = umts_f9, l->uea = umts_f8, l->deliver = deliver, l->context = &ends[i], l->tx = store[i], l->id = 1;
 		umts_link_reset(l, i == 0);
 		l->crnti = 0x1234, l->urnti = 0x00156789, l->data = true;
 	}
@@ -152,7 +153,7 @@ static void missing_after(const char *hex, const char *what, const char *want)
 	umts_link_send(&cell, 2, msg, sizeof(msg));		/* 31 blocks, 0 to 30 */
 	while (umts_link_tx(&cell, 0, block)) {}
 	feed(hex, 2, false);
-	for (unsigned sn = 0; sn < 31; sn++) for (unsigned i = 0; i < UMTS_PDUS; i++) if (cell.tx[i].used && cell.tx[i].again && cell.tx[i].sn == sn) sprintf(got + strlen(got), " %u", sn);
+	for (unsigned sn = 0; sn < 31; sn++) for (unsigned i = 0; i < UMTS_PDUS; i++) if (cell.tx[i].of && cell.tx[i].again && cell.tx[i].sn == sn) sprintf(got + strlen(got), " %u", sn);
 	check(!strcmp(got, want), what);
 }
 
@@ -265,7 +266,7 @@ static void cipher_inputs(void)
 			const uint32_t n = first + i - (start << width) + (rb == UMTS_RB_DATA && begin == 127 ? 0x12345U << 12 : 0);
 			ok &= calls == (i >= wait) && (!calls || (seen.count == n && seen.bearer == rb - 1 && seen.down == !k && seen.bits == (rb == 1 ? 136 : 128)));
 			while (umts_link_tx(l, 0, block)) {}
-			for (unsigned q = 0; q < UMTS_PDUS; q++) l->tx[q].used = false;
+			for (unsigned q = 0; q < UMTS_PDUS; q++) l->tx[q].of = 0;
 			l->rb[rb].acked = l->rb[rb].sent;
 		}
 	}

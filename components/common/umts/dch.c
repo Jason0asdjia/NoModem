@@ -12,28 +12,27 @@
 	      {.frames = 2, .crc = 0, .rate = 2, .tfs = 2, .rm = 235, .bits = {-1, 60}}, SIGNALLING}, \
 	.tfcs = 6, .tfc = {{0, 0, 0, 0}, {1, 0, 0, 0}, {2, 1, 1, 0}, {0, 0, 0, 1}, {1, 0, 0, 1}, {2, 1, 1, 1}}
 #define NONE {.frames = 1, .rm = 256, .bits = {-1}}
-#define PACKETS(what, n) {{.frames = 1, .crc = 16, .tfs = n + 1, .rm = 160, .bits = {-1, 8 * what}, .rate = n > 1 ? 3 : 2, .turbo = n > 1}, NONE, NONE, SIGNALLING}
+/* (down it is punctured, but not the signalling) */
+#define PACKETS(what, n) {{.frames = 1, .crc = 16, .tfs = n + 1, .rm = n > 1 ? 80 : 160, .bits = {-1, 8 * what}, .rate = n > 1 ? 3 : 2, .turbo = n > 1}, NONE, NONE, SIGNALLING}
 const struct dch_cfg dch_up[DCH_CONFIGS] = {
 	{SPEECH(-1), .sf = 64, .control = 11},
 	{.t = PACKETS(DCH_UP, 1), .tfcs = 4, .tfc = {{0}, {1}, {0, 0, 0, 1}, {1, 0, 0, 1}}, .sf = 32, .control = 8},
 }, dch_down[DCH_CONFIGS] = {
 	{SPEECH(0), .sf = 128, .code = 4, .first = 6, .data = 34, .tpc = 2, .pilot = 4},	/* slot format 8 */
-	{.t = PACKETS(DCH_DOWN, DCH_BLOCKS), .tfcs = 10, .tfc = {{0}, {1}, {2}, {3}, {4}, {0, 0, 0, 1}, {1, 0, 0, 1}, {2, 0, 0, 1}, {3, 0, 0, 1}, {4, 0, 0, 1}},
-	 .sf = 8, .code = 1, .first = 120, .data = 608, .tpc = 8, .tfci = 8, .pilot = 16},	/* 15 */
+	{.t = PACKETS(DCH_DOWN, DCH_BLOCKS), .tfcs = 2 * (DCH_BLOCKS + 1), .sf = 8, .code = 1, .first = 120, .data = 608, .tpc = 8, .tfci = 8, .pilot = 16},	/* 15 */
 };
 
 static const uint8_t p1[4][4] = {{0}, {0, 1}, {0, 2, 1, 3}};       /* 4.2.5.2 Table 4, by log2 of the frames: its own inverse */
 static const uint8_t *column(const struct dch_trch *t) { return p1[t->frames / 2]; }
 
+#define TURBOS(n) (((n) + 6U) / 7U)                                 /* 4.2.2.2: into so many code blocks go n blocks of 672 bits: at most 5114 bits each */
 static unsigned coded(const struct dch_trch *t, unsigned tf)
 {
-	if (t->turbo) return tf ? 3 * tf * (unsigned)(t->bits[1] + t->crc) + 12 : 0;
+	if (t->turbo) return 3 * tf * (unsigned)(t->bits[1] + t->crc) + 12 * TURBOS(tf);
 	return t->bits[tf] < 0 ? 0 : t->rate * (unsigned)(t->bits[tf] + t->crc + 8);
 }
 
 /* ---- downlink ---------------------------------------------------------------------------------------------------------- */
-
-enum { first_half = 0x8000 };      /* of a slot: the power command and the TFCI lie in it */
 
 void dch_dl_plan(struct dch_dl *p, const struct dch_cfg *c)
 {
@@ -50,7 +49,7 @@ void dch_dl_plan(struct dch_dl *p, const struct dch_cfg *c)
 		p->h[i] = (uint16_t)(z - z0), p->dn[i] = (int16_t)((int)(t->frames * (z - z0)) - (int)p->top[i]), z0 = z;
 	}
 	/* 4.2.11: 30 columns, so each is half a slot's data (no empty places) */
-	for (unsigned k = 0; k < 30; k++) p->at[wcdma_col30[k]] = (uint16_t)((k / 2) * (c->data + c->tpc + c->tfci + c->pilot) + (k & 1 ? c->data / 2U + c->tpc + c->tfci : first_half));
+	for (unsigned k = 0; k < 30; k++) p->at[wcdma_col30[k]] = (uint16_t)((k / 2) * (c->data + c->tpc + c->tfci + c->pilot) + (k & 1 ? c->data / 2U + c->tpc + c->tfci : 0));
 }
 
 void dch_dl_tti(const struct dch_dl *p, unsigned i, unsigned tf, const uint8_t *block, uint8_t *out)
@@ -87,20 +86,26 @@ static void chips(const struct dch_cfg *c, uint8_t *out, unsigned k, unsigned bi
 
 /* The data bits of a frame, one after the other, through the second interleaver to their places in the slots. */
 struct pen {
-	const uint16_t *at;
 	uint8_t *out;
-	unsigned n, first, gap, row, col;
-	int e, minus, plus;                            /* of the rate matching */
+	unsigned first, gap, row, col;
+	uint16_t at[30];                               /* each column's next place */
 };
-static struct pen pen_from(const struct dch_dl *p, uint8_t *out, unsigned bit)
+static inline void next_row(struct pen *w)             /* the power command and the TFCI lie in the first half of a slot, which has every other column */
 {
-	return (struct pen){p->at, out, p->c->sf / 8U, p->c->first, p->c->tpc + p->c->tfci, bit / 30, bit % 30, 1, 2 * p->dn[DCH_DATA], 2 * p->top[DCH_DATA]};
+	if (w->col = 0, ++w->row == w->first) for (unsigned k = 0; k < 30; k += 2) w->at[wcdma_col30[k]] = (uint16_t)(w->at[wcdma_col30[k]] + w->gap);
 }
 static inline unsigned place(struct pen *w)
 {
-	const unsigned at = w->at[w->col], k = (at & (first_half - 1U)) + w->row + (at & first_half && w->row >= w->first ? w->gap : 0U);
-	if (++w->col == 30) w->col = 0, w->row++;
+	const unsigned k = w->at[w->col]++;
+	if (++w->col == 30) next_row(w);
 	return k;
+}
+static struct pen pen_from(const struct dch_dl *p, uint8_t *out, unsigned bit)
+{
+	struct pen w = {.out = out, .first = p->c->first, .gap = p->c->tpc + p->c->tfci};
+	memcpy(w.at, p->at, sizeof(w.at));
+	while (bit--) (void)place(&w);
+	return w;
 }
 
 void dch_dl_frame(const struct dch_dl *p, const uint8_t *const part[DCH_TRCHS], unsigned tfci, unsigned tpc, uint8_t out[DCH_AIR])
@@ -127,13 +132,13 @@ void dch_dl_frame(const struct dch_dl *p, const uint8_t *const part[DCH_TRCHS], 
 	}
 }
 
-static WCDMA_HOT __attribute__((noinline)) void put(struct pen *w, unsigned bit)
+/* 4.2.7.4, 4.2.7.5 with the parameters of 4.2.7.2.1.4: the systematic bits (0) are all sent, of the parity bits (1, 2) some are left out. */
+struct sieve { int e, minus, plus; };
+static inline void put(struct pen *w, struct sieve s[3], unsigned which, unsigned bit)
 {
-	for (w->e -= w->minus;; w->e += w->plus) {
-		const unsigned k = place(w);
-		if (bit) turn(w->out, w->n, k);
-		if (w->e > 0) return;
-	}
+	if (which && (s[which].e -= s[which].minus) <= 0) { s[which].e += s[which].plus; return; }
+	const unsigned k = place(w);
+	w->out[k >> 3] ^= (uint8_t)(bit << ((k >> 1 & 3U) + 4U * (k & 1U)));     /* as turn(), for spreading factor 8 */
 }
 
 /* The constituent coder of the turbo code (4.2.3.2.1): the state's lowest bit is the newest. */
@@ -146,40 +151,51 @@ static inline unsigned turbo(unsigned *s, unsigned in)
 
 WCDMA_HOT void dch_dl_turbo(const struct dch_dl *p, uint8_t *blocks, unsigned n, uint8_t out[DCH_AIR])
 {
-	/* The internal interleaver (4.2.3.2.3) of K = n x 672 bits: 20 rows, the prime number and its primitive root of Table 2, the rows' order of Table 3 */
-	static const uint8_t prime[DCH_BLOCKS][2] = {{37, 2}, {67, 2}, {101, 2}, {137, 3}}, order[20] = {19, 9, 14, 4, 0, 2, 5, 7, 12, 18, 10, 8, 13, 17, 3, 1, 16, 6, 15, 11};
-	_Static_assert(DCH_DOWN == 82 && DCH_BLOCKS == 4, "the primes");
-	const unsigned K = 8 * n * (DCH_DOWN + 2), P = prime[n - 1][0] - 1U, C = K <= 20 * P ? P : K <= 20 * P + 20 ? P + 1 : P + 2;
-	uint8_t base[256], step[20], at[20] = {0};
-	unsigned one = 0, two = 0, row = 0, col = 0;
-	struct pen w = pen_from(p, out, 0);            /* repetition only: 4.2.7.2.1.3, as for the other code */
+	/* The internal interleaver (4.2.3.2.3) of K bits, n x 672 or half of it: 20 rows, the prime number and its primitive root of Table 2, the rows' order of Table 3 */
+	static const uint8_t prime[][2] = {{37, 2}, {67, 2}, {101, 2}, {137, 3}, {167, 5}, {211, 2}, {239, 7}, {137, 3}, {151, 6}}, order[20] = {19, 9, 14, 4, 0, 2, 5, 7, 12, 18, 10, 8, 13, 17, 3, 1, 16, 6, 15, 11};
+	_Static_assert(DCH_DOWN == 82 && DCH_BLOCKS > 4 && DCH_BLOCKS <= 9, "the primes; punctured, not repeated");
+	const unsigned K = 8 * n * (DCH_DOWN + 2) / TURBOS(n), P = prime[n - 1][0] - 1U, C = K <= 20 * P ? P : K <= 20 * P + 20 ? P + 1 : P + 2;
+	const bool full = K == 20 * (P + 2);           /* then the last row's first and last place change places */
+	const int N = p->top[DCH_DATA] / 3, less = -p->dn[DCH_DATA];
+	struct sieve s[3] = {{0}, {N, 2 * ((less + 1) / 2), 2 * N}, {N, less / 2, N}};
+	uint8_t base[256], step[20];
+	struct pen w = pen_from(p, out, 0);
 	memset(out + DCH_WORDS, 0xff, DCH_AIR - DCH_WORDS);     /* all words are sent: what is not there as a 0 */
 	for (unsigned b = 0; b < n; b++) {
 		uint8_t *const crc = blocks + b * (DCH_DOWN + 2) + DCH_DOWN;
 		unsigned r = 0;
-		for (const uint8_t *q = crc - DCH_DOWN; q < crc; q++) for (int k = 7; k >= 0; k--) r = (r << 1 ^ ((r >> 15 ^ *q >> k) & 1U ? 0x1021U : 0)) & 0xffffU;
+		for (const uint8_t *q = crc - DCH_DOWN; q < crc; q++) {             /* X^16 + X^12 + X^5 + 1, a byte at a time */
+			unsigned x = r >> 8 ^ *q;
+			x ^= x >> 4, r = (r << 8 ^ x << 12 ^ x << 5 ^ x) & 0xffffU;
+		}
 		crc[0] = crc[1] = 0;
 		for (unsigned k = 0; k < 16; k++) crc[k >> 3] |= (uint8_t)((r >> k & 1U) << (7U - (k & 7U)));     /* the last one first */
 	}
 	for (unsigned j = 0, v = 1; j < P; j++) base[j] = (uint8_t)(v - (C == P)), v = v * prime[n - 1][1] % (P + 1);
+	base[P] = (uint8_t)(P + 1);
 	for (unsigned i = 0, q = 1; i < 20; i++) {
 		step[i] = (uint8_t)(q % P);
 		do q = q < 7 ? 7 : q + 2; while (q % 3 == 0 || (q > 5 && q % 5 == 0) || (q > 7 && q % 7 == 0) || P % q == 0);     /* the next prime (under 121) that does not divide P */
 	}
 #define BIT(k) (blocks[(k) >> 3] >> (7U - ((k) & 7U)) & 1U)
-	for (unsigned k = 0; k < K; k++) {
-		unsigned from;
-		do {
-			from = order[row] * C + (col < P ? base[at[row]] : col == P ? 0 : col);
-			at[row] = (uint8_t)(at[row] + step[row] >= P ? at[row] + step[row] - P : at[row] + step[row]);
-			if (++row == 20) row = 0, col++;
-		} while (from >= K);
-		put(&w, BIT(k)), put(&w, turbo(&one, BIT(k))), put(&w, turbo(&two, BIT(from)));
-	}
-	for (unsigned k = 0; k < 6; k++) {                     /* 4.2.3.2.2 */
-		unsigned *const s = k < 3 ? &one : &two;
-		const unsigned x = (*s >> 1 ^ *s >> 2) & 1U;
-		put(&w, x), put(&w, turbo(s, x));
+	for (const uint8_t *const end = blocks + n * (DCH_DOWN + 2); blocks < end; blocks += K / 8) {
+		uint8_t at[20] = {full ? P : 0};
+		unsigned a = 0, b = 0, row = 0, col = 0;
+		for (unsigned k = 0; k < K; k++) {
+			unsigned from;
+			do {
+				from = order[row] * C + (col < P ? base[at[row]] : col == P ? 0 : full && !row ? 1 : col);
+				at[row] = (uint8_t)(at[row] + step[row] >= P ? at[row] + step[row] - P : at[row] + step[row]);
+				if (++row == 20) row = 0, col++;
+			} while (from >= K);
+			const unsigned bit = BIT(k);
+			put(&w, s, 0, bit), put(&w, s, 1, turbo(&a, bit)), put(&w, s, 2, turbo(&b, BIT(from)));
+		}
+		for (unsigned k = 0; k < 6; k++) {             /* 4.2.3.2.2 */
+			unsigned *const of = k < 3 ? &a : &b;
+			const unsigned x = (*of >> 1 ^ *of >> 2) & 1U;
+			put(&w, s, 2 * k % 3, x), put(&w, s, (2 * k + 1) % 3, turbo(of, x));
+		}
 	}
 #undef BIT
 }

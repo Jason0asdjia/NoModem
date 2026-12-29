@@ -31,7 +31,7 @@ static struct { uint8_t call[phones]; bool waits[cards]; uint32_t state[phones];
 /* The dedicated channel, a call's or packets': each channel's interval being sent (dch_dl_tti()), a signalling block that waits for the next one, whose phone it is */
 static struct {
 	bool on, waits, there, plays, signals;	/* signals: this interval has a signalling block; on: it is sent; there: the phone has been heard on it (until then its blocks go out on the FACH as well) */
-	int who, steps;			/* steps of the phone's power still to order */
+	int who, steps, quiet;		/* steps of the phone's power still to order; frames since it was last there */
 	struct dch_dl plan;
 	uint8_t tti[UMTS_TURNS ? 1 : 4 * 600], held[UMTS_DCH];
 	uint32_t rach, heard;		/* when the phone was last heard on the RACH after the call's setup went out; on the channel */
@@ -130,7 +130,7 @@ static void calls(uint32_t now)
 		if (UMTS_TURNS || !(cores[i].speech || cores[i].link.fast) || dd.on) continue;
 		memset(dd.tti, 2, sizeof(dd.tti));		/* (2: not sent, until the first interval) */
 		dch_dl_plan(&dd.plan, &dch_down[cores[i].speech ? DCH_CALL : DCH_PACKETS]);
-		dd.on = true, dd.who = i, dd.plays = dd.signals = false, dd.in = dd.out = 0, dd.heard = now, dd.up = dd.down = 0;
+		dd.on = true, dd.quiet = 0, dd.who = i, dd.plays = dd.signals = false, dd.in = dd.out = 0, dd.heard = now, dd.up = dd.down = 0;
 		if (packets()) P("data: phone %d: a dedicated channel, up to %u bytes a second down, %u up\n", i, 100U * DCH_DOWN * DCH_BLOCKS, 100U * DCH_UP);
 		look();
 	}
@@ -155,6 +155,8 @@ static void dedicated(uint32_t f, uint32_t now, uint8_t out[DCH_AIR])
 	unsigned tpc = f & 1 ? 0x5555 : 0x2aaa;
 	const uint8_t *part[DCH_TRCHS];
 	if (dd.steps > 0) tpc |= 0x1f, dd.steps--;
+	else if (!dd.there && ++dd.quiet > 60) tpc |= 0x1f;	/* not found for 0.6 s: louder, 1 dB a frame */
+	if (dd.there) dd.quiet = 0;
 	else if (dd.steps < 0) tpc &= ~0x1fU, dd.steps++;
 	if (f % 4 == 0) {
 		dch_dl_tti(&dd.plan, DCH_SIGNALLING, dd.signals = dd.waits, dd.held, interval(DCH_SIGNALLING));

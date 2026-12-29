@@ -15,7 +15,7 @@
 #define Q_RXLEVMIN_DBM   (UMTS_TURNS ? -115 : -89)  /* dBm, odd: pilot level needed to camp. -89 is high on purpose, as the 4G cell's: a phone on
                                     the cable reads -70 to -80 dBm, one that hears only what leaks stays away. By turns: the lowest, that
                                     cell's board may reach the phone some 80 dB down */
-#define MAX_UL_DBM       0       /* most a phone may send on the PRACH */
+#define MAX_UL_DBM       (UMTS_TURNS ? 0 : 20)    /* dBm: most a phone may send; it knocks louder and louder, only until it is answered */
 #define T_BARRED         0       /* 0..7 = 10 s .. 1280 s until a phone looks again at a barred cell */
 #define CPICH_TX_DBM     (UMTS_TURNS ? 34 : 40)   /* the pilot's power as the phone is told: its first power is lower by as much. By turns less, so that a shop
                                     phone does not drown our own */
@@ -137,9 +137,9 @@ static void sib5(unsigned big)
 	put(0, 1); put(0x1f, 5);        /* fdd: all five present */
 	put(CPICH_TX_DBM + 10, 6);      /* primaryCPICH-TX-Power */
 	put(CONSTANT_VALUE + 35, 5);    /* constantValue */
-	/* powerRampStep 1 dB, preambleRetransMax 32: a cell by turns hears one place in ten and answers the knock after it: so a phone comes by that
+	/* powerRampStep 2 dB, by turns 1, preambleRetransMax 32: a cell by turns hears one place in ten and answers the knock after it: so a phone comes by that
 	 * place in every ramp and is not much louder by then. */
-	put(1 - 1, 3); put(32 - 1, 6);
+	put((UMTS_TURNS ? 1 : 2) - 1, 3); put(32 - 1, 6);
 	put(8 - 1, 5); put(3, 6); put(10, 6);   /* mmax 8, nb01Min 3, nb01Max 10 */
 	put(WCDMA_CODE_AICH, 8); put(0, 1); put(WCDMA_AICH_TIMING, 1);   /* aich-Info: code, no STTD, timing 1: the answer 12800 chips after the preamble's start */
 

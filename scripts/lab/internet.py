@@ -130,7 +130,7 @@ class Tcp:
                     self.out += data
                     self.eof = not data
                     send()
-                while len(self.out) > (32768 if uplink else 8192): time.sleep(0.05)
+                while len(self.out) > (65536 if uplink else 8192): time.sleep(0.05)
         except OSError:                                                      # refused, no way there, broken
             with lock: self.close(RST | ACK)
 

@@ -35,8 +35,8 @@ void umts_link_reset(struct umts_link *l, bool net)
 	if (net) l->rb[0] = common;
 	else l->rb[0].lost = true;
 	l->rb[1].lost = true;
-	for (unsigned i = 0; i < UMTS_RX_PDUS; i++) l->rx[i].used = false;
-	for (unsigned i = 0; i < UMTS_PDUS; i++) l->tx[i].used &= net && l->tx[i].rb == 0;
+	for (unsigned i = 0; i < UMTS_RX_PDUS; i++) l->rx[i].of = 0;
+	for (unsigned i = 0; i < UMTS_PDUS; i++) if (l->tx[i].of == l->id && !(net && l->tx[i].rb == 0)) l->tx[i].of = 0;
 }
 
 /* MAC (25.321 9.2.1). TCTF: down 2 or 8 bits, up 2; UE id type and UE id; the bearer's logical channel - 1. */
@@ -95,25 +95,25 @@ static void put_block(const struct umts_link *l, unsigned rb, const uint8_t *pdu
 /* RLC, sending. Every message begins a block of its own, and blocks are built at once: a repeat is the same bytes. */
 
 /* A store and its size. A block is looked for from the place on that its number names: mostly it is there. */
-#define TX(l) (l)->tx, UMTS_PDUS
-#define RX(l) (l)->rx, UMTS_RX_PDUS
+#define TX(l) (l)->id, (l)->tx, UMTS_PDUS
+#define RX(l) (l)->id, (l)->rx, UMTS_RX_PDUS
 
-static struct umts_pdu *find(struct umts_pdu *pool, unsigned size, unsigned rb, unsigned sn)
+static struct umts_pdu *find(uint8_t id, struct umts_pdu *pool, unsigned size, unsigned rb, unsigned sn)
 {
-	for (unsigned i = 0, k = sn % size; i < size; i++, k = k + 1 == size ? 0 : k + 1) if (pool[k].used && pool[k].rb == rb && pool[k].sn == sn) return &pool[k];
+	for (unsigned i = 0, k = sn % size; i < size; i++, k = k + 1 == size ? 0 : k + 1) if (pool[k].of == id && pool[k].rb == rb && pool[k].sn == sn) return &pool[k];
 	return NULL;
 }
 
 static unsigned vacant(const struct umts_pdu *pool, unsigned size)
 {
 	unsigned n = 0;
-	for (unsigned i = 0; i < size; i++) n += !pool[i].used;
+	for (unsigned i = 0; i < size; i++) n += !pool[i].of;
 	return n;
 }
 
-static struct umts_pdu *get(struct umts_pdu *pool, unsigned size, unsigned rb, unsigned sn)
+static struct umts_pdu *get(uint8_t id, struct umts_pdu *pool, unsigned size, unsigned rb, unsigned sn)
 {
-	for (unsigned i = 0, k = sn % size; i < size; i++, k = k + 1 == size ? 0 : k + 1) if (!pool[k].used) return pool[k] = (struct umts_pdu){.used = true, .rb = (uint8_t)rb, .sn = (uint16_t)sn}, &pool[k];
+	for (unsigned i = 0, k = sn % size; i < size; i++, k = k + 1 == size ? 0 : k + 1) if (!pool[k].of) return pool[k] = (struct umts_pdu){.of = id, .rb = (uint8_t)rb, .sn = (uint16_t)sn}, &pool[k];
 	return NULL;
 }
 
@@ -133,7 +133,7 @@ int umts_link_send(struct umts_link *l, unsigned rb, uint8_t *msg, size_t size)
 	struct umts_rb *b = &l->rb[rb];
 	const unsigned whole = am(rb) ? pdu_size(l, rb) : rb == 0 ? UMTS_SMALL - 1 : l->by_urnti ? 16 : am_size, head = am(rb) ? 2 : 1;
 	if (!size || size > UMTS_SDU) return -EMSGSIZE;
-	if ((size + 2) / (whole - head) + 2 + (rb == UMTS_RB_DATA ? UMTS_SRB_PDUS : 0) > vacant(TX(l))) return -EAGAIN;
+	if ((size + 2) / (whole - head) + 2 + (rb == UMTS_RB_DATA ? UMTS_SRB_PDUS : 0) > vacant(l->tx, UMTS_PDUS)) return -EAGAIN;
 	if (l->seal.on && rb < UMTS_SRBS && rb) umts_seal(l, rb, msg, 8 * size);
 	size_t at = 0;
 	for (bool ended = false; !ended; b->built = (uint16_t)((b->built + 1) & mask(rb))) {
@@ -182,7 +182,7 @@ bool umts_link_busy(const struct umts_link *l, unsigned rb) { return l->rb[rb].b
 bool umts_link_room(const struct umts_link *l, size_t size)
 {
 	const struct umts_rb *b = &l->rb[UMTS_RB_DATA];
-	return l->data && ((b->built - b->sent) & 4095) < (l->fast ? 16 : 8) && (size + 2) / (pdu_size(l, UMTS_RB_DATA) - 2) + 2 + UMTS_SRB_PDUS <= vacant(TX(l));
+	return l->data && ((b->built - b->sent) & 4095) < (l->fast ? 16 : 8) && (size + 2) / (pdu_size(l, UMTS_RB_DATA) - 2) + 2 + UMTS_SRB_PDUS <= vacant(l->tx, UMTS_PDUS);
 }
 
 bool umts_link_owes(const struct umts_link *l)
@@ -242,7 +242,7 @@ static size_t next(struct umts_link *l, unsigned *from, unsigned to, uint32_t no
 		struct umts_pdu *p = NULL;
 		if (rb && l->failed) return 0;
 		if (am(rb)) p = next_am(l, rb, now);
-		else if (b->sent != b->built && (rb == 0 || !l->hold)) p = find(TX(l), rb, b->sent), b->acked = b->sent = (uint16_t)((b->sent + 1) & 127), p->used = false;
+		else if (b->sent != b->built && (rb == 0 || !l->hold)) p = find(TX(l), rb, b->sent), b->acked = b->sent = (uint16_t)((b->sent + 1) & 127), p->of = 0;
 		if (p) return *from = rb, memcpy(pdu, p->body, p->size), p->size;
 	}
 	return 0;
@@ -273,7 +273,7 @@ static void missing(struct umts_link *l, unsigned rb, unsigned sn, unsigned n)
 static void read_status(struct umts_link *l, unsigned rb, struct rrc_bits *in, uint32_t now)
 {
 	struct umts_rb *b = &l->rb[rb];
-	for (unsigned i = 0; i < UMTS_PDUS; i++) if (l->tx[i].rb == rb) l->tx[i].missing = false;
+	for (unsigned i = 0; i < UMTS_PDUS; i++) if (l->tx[i].of == l->id && l->tx[i].rb == rb) l->tx[i].missing = false;
 	while (!in->truncated) {
 		const unsigned type = rrc_read(in, 4);
 		if (type == sufi_window) (void)rrc_read(in, 12);
@@ -305,9 +305,9 @@ static void read_status(struct umts_link *l, unsigned rb, struct rrc_bits *in, u
 			if (in->truncated || n > out) return;	/* an old one */
 			for (unsigned i = 0; i < UMTS_PDUS; i++) {
 				struct umts_pdu *const p = &l->tx[i];
-				if (!p->used || p->rb != rb || ahead(rb, p->sn, b->acked) >= out) continue;
+				if (p->of != l->id || p->rb != rb || ahead(rb, p->sn, b->acked) >= out) continue;
 				p->again |= p->missing;
-				if (!p->missing && ahead(rb, p->sn, b->acked) < n) p->used = false;
+				if (!p->missing && ahead(rb, p->sn, b->acked) < n) p->of = 0;
 			}
 			while (b->acked != b->sent && !find(TX(l), rb, b->acked)) b->acked = (uint16_t)((b->acked + 1) & 4095);
 			b->poll_at = now;
@@ -316,7 +316,7 @@ static void read_status(struct umts_link *l, unsigned rb, struct rrc_bits *in, u
 	}
 }
 
-static void drop(struct umts_pdu *pool, unsigned size, unsigned rb) { for (unsigned i = 0; i < size; i++) if (pool[i].rb == rb) pool[i].used = false; }
+static void drop(uint8_t id, struct umts_pdu *pool, unsigned size, unsigned rb) { for (unsigned i = 0; i < size; i++) if (pool[i].of == id && pool[i].rb == rb) pool[i].of = 0; }
 
 /* Does a status ride on this block, behind its data? */
 static void riding(struct umts_link *l, const struct umts_pdu *p, uint32_t now)
@@ -362,7 +362,7 @@ static void take(struct umts_link *l, unsigned rb, uint32_t now)
 					n += size;
 					b->taken = (uint16_t)sn, b->done = (uint8_t)(i + 1);
 					if (n && n <= sizeof(l->work) && !b->lost) l->deliver(l->context, rb, l->work, n);
-					if (!p->used) return;			/* deliver() has reset the link */
+					if (!p->of) return;			/* deliver() has reset the link */
 					b->lost = false, n = 0;
 				}
 				at = begin + li;
@@ -374,7 +374,7 @@ static void take(struct umts_link *l, unsigned rb, uint32_t now)
 			n += size;
 		}
 	}
-	for (unsigned i = 0; i < UMTS_RX_PDUS; i++) if (l->rx[i].used && l->rx[i].rb == rb && ahead(rb, l->rx[i].sn, b->taken) > mask(rb) / 2) l->rx[i].used = false;
+	for (unsigned i = 0; i < UMTS_RX_PDUS; i++) if (l->rx[i].of && l->rx[i].rb == rb && ahead(rb, l->rx[i].sn, b->taken) > mask(rb) / 2) l->rx[i].of = 0;
 }
 
 void umts_link_rx(struct umts_link *l, const struct umts_mac *m, uint32_t now)
@@ -412,10 +412,10 @@ void umts_link_rx(struct umts_link *l, const struct umts_mac *m, uint32_t now)
 		if (far >= ahead(rb, b->high, b->next)) b->high = (uint16_t)((sn + 1) & 4095);	/* also of one we have no room for: else our status hides the hole before it */
 		keep = (far ? UMTS_SRB_PDUS : 0) + (rb == UMTS_RB_DATA ? UMTS_SRB_PDUS : 0);
 	}
-	if (vacant(RX(l)) <= keep) {				/* it comes again */
+	if (vacant(l->rx, UMTS_RX_PDUS) <= keep) {				/* it comes again */
 		if (rb != UMTS_RB_DATA || sn != b->next || ahead(rb, b->next, b->taken) < UMTS_RX_PDUS - UMTS_SRB_PDUS - 4) return;	/* 4: each bearer keeps a last block */
 		/* A packet too long for us: it would stand in the way for ever. What is here of it goes, the rest is not given on. */
-		for (unsigned i = 0; i < UMTS_RX_PDUS; i++) if (l->rx[i].rb == rb && ahead(rb, l->rx[i].sn, b->taken) < ahead(rb, b->next, b->taken)) l->rx[i].used = false;
+		for (unsigned i = 0; i < UMTS_RX_PDUS; i++) if (l->rx[i].rb == rb && ahead(rb, l->rx[i].sn, b->taken) < ahead(rb, b->next, b->taken)) l->rx[i].of = 0;
 		b->taken = b->next, b->done = 0, b->lost = true;
 	}
 	struct umts_pdu *const p = get(RX(l), rb, sn);

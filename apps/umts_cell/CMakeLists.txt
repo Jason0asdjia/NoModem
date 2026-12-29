@@ -15,12 +15,15 @@ endif()
 include(${CMAKE_CURRENT_LIST_DIR}/../project.cmake)
 # The phones' packets go to a PC program and back (components/tower/core/tower_host.h), 576 bytes at most down: 0.4 s; up to 1,500 up. The sending one of two
 # boards has a dedicated channel for them, too (dch.h): 1,200 down, longer blocks, and to make up for their room fewer in store for what comes in.
-idf_build_set_property(COMPILE_DEFINITIONS "TOWER_HOST=1;UMTS_PDUS=128" APPEND)
+idf_build_set_property(COMPILE_DEFINITIONS "TOWER_HOST=1;UMTS_PDUS=256" APPEND)
 set(packet 578)
+set(in 128)
 if(part STREQUAL "send")
   set(packet 1202)
-  idf_build_set_property(COMPILE_DEFINITIONS "UMTS_RX_PDUS=64;UMTS_BODY=82" APPEND)
+  set(in 64)
+  idf_build_set_property(COMPILE_DEFINITIONS "UMTS_BODY=82" APPEND)
 endif()
+idf_build_set_property(COMPILE_DEFINITIONS "UMTS_RX_PDUS=${in}" APPEND)
 idf_build_set_property(COMPILE_OPTIONS "-US3_LTE_RLC_SDU_BYTES;-DS3_LTE_RLC_SDU_BYTES=${packet}" APPEND)	# tower_attach.h asks for it
 idf_build_set_property(COMPILE_DEFINITIONS "SDR_CONSOLE_GONE_US=2000" APPEND)	# a full port may hold a task for 2 ms, not for 500
 project(umts_cell)

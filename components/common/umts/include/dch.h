@@ -3,21 +3,22 @@
  * ear). The transport channels are a table, which the bearer setup (umts_rrc.c) tells the phone. For a call: 25.331 13.7.3, default configuration 3, which
  * every phone must support: speech at 12.2 kbit/s in its classes A, B, C and the signalling at 3.4 kbit/s. For packets: the same signalling, and a channel
  * for bearer 5 with an interval of one frame: up one block, with the convolutional code (together with the signalling under the 640 bits that every
- * phone can), down several with the turbo code, which the cell only has to write. One code block a channel, one physical channel; no heap. */
+ * phone can), down up to nine with the turbo code, punctured to rate 2/3, which the cell only has to write. With its
+ * 6,052 bits a frame it is for a phone of the 384 kbit/s class (25.306: 6,400, all of them turbo coded). One physical channel; no heap. */
 #ifndef DCH_H_
 #define DCH_H_
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { DCH_CALL, DCH_PACKETS /* 32 kB/s down, 5.8 up */, DCH_CONFIGS };
+enum { DCH_CALL, DCH_PACKETS /* 72 kB/s down, 5.8 up */, DCH_CONFIGS };
 enum {
 	DCH_TRCHS = 4, DCH_DATA = 0, DCH_SIGNALLING = 3,    /* channels 0 to 2: classes A, B, C; or 0: packets */
-	DCH_TFS = 3, DCH_TFCS = 10,
+	DCH_TFS = 3, DCH_TFCS = 6,
 	DCH_K = 496,                          /* the longest block with its CRC and the convolutional code */
 	DCH_TTI = 516,                        /* coded bits of one channel in an interval of more than one frame */
 	DCH_FRAME = 1200,                     /* data bits of a radio frame up at most: spreading factor 32 */
 	DCH_WORDS = 1200, DCH_AIR = DCH_WORDS + DCH_WORDS / 8,
-	DCH_UP = 60, DCH_DOWN = 82, DCH_BLOCKS = 4,    /* bearer 5's blocks: bytes; of those down so many a frame */
+	DCH_UP = 60, DCH_DOWN = 82, DCH_BLOCKS = 9,    /* bearer 5's blocks: bytes; of those down so many a frame */
 };
 struct dch_trch {
 	uint8_t frames, crc, rate, tfs;       /* the interval in frames (1, 2, 4); CRC bits (0, 12, 16); code 1/rate (2, 3); formats (0: there is no such channel) */
@@ -27,7 +28,7 @@ struct dch_trch {
 };
 struct dch_cfg {
 	struct dch_trch t[DCH_TRCHS];
-	uint8_t tfc[DCH_TFCS][DCH_TRCHS];     /* each channel's format in combination j; j is the TFCI */
+	uint8_t tfc[DCH_TFCS][DCH_TRCHS];     /* each channel's format in combination j; j is the TFCI (packets down: j itself, blocks + 10 x signalling) */
 	uint8_t tfcs, sf, code;               /* combinations; spreading factor (up: the smallest), down: the code's number */
 	uint8_t control;                      /* up: gain factor of the control part (data: 15) with the largest combination */
 	uint16_t first, data;                 /* down, a slot (25.211 Table 11): data bits before the power command, data bits in all, */

@@ -29,7 +29,7 @@ enum { UMTS_SRB_CMD = 2, UMTS_SRB_NAS = 3, UMTS_SRB_LOW = 4 /* text messages: "S
 enum { UMTS_PSC = 173, UMTS_UL_CODE = 16 * UMTS_PSC };
 
 /* What the bearers of UMTS_SETUP and UMTS_BEARER_SETUP say, and both ends do. */
-enum { UMTS_WINDOW = 32, UMTS_POLL_MS = 300, UMTS_STATUS_MS = 200, UMTS_TRIES = 40, UMTS_FAST_WINDOW = 128, UMTS_FAST_POLL_MS = 120 /* the cell's */, UMTS_FAST_STATUS_MS = 50 /* bearer 5 on a dedicated channel, down; both ways */ };
+enum { UMTS_WINDOW = 32, UMTS_POLL_MS = 300, UMTS_STATUS_MS = 200, UMTS_TRIES = 40, UMTS_FAST_WINDOW = 256, UMTS_FAST_POLL_MS = 120 /* the cell's */, UMTS_FAST_STATUS_MS = 50 /* bearer 5 on a dedicated channel, down; both ways */ };
 
 struct umts_identity { uint8_t bits, raw[12]; };	/* "initial UE identity" as it is in the message: the answer names the same bits */
 struct umts_rrc {

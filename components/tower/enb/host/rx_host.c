@@ -11,7 +11,7 @@ int fails;
 const struct enb_cell cell = {.pci = ENB_PCI, .peak = 300};
 int16_t iq[2 * ENB_SF_OUT];
 const struct enb_phich *phich;
-double snr_db = 1e9, cfo_hz, cfo_err_hz, rx_w0 = 2760.0;	/* 180 us + the 7.5 us trigger latency */
+double snr_db = 1e9, cfo_hz, cfo_err_hz, dc_i, rx_w0 = 2760.0;	/* 180 us + the 7.5 us trigger latency */
 unsigned seed = 1;
 uint32_t *words;
 uint8_t ccch[ESP_SDR_MSG3_CCCH_BYTES];
@@ -136,7 +136,7 @@ void capture(int count)
 	const double sigma = snr_db < 1e8 ? sqrt(pw / pow(10.0, snr_db / 10.0) / 2.0) : 0.0;
 	unsigned st = seed ? seed : 1;
 	for (int k = 0; k < count; k++) {
-		long a = lround(yr[k] * gain + sigma * gauss(&st)), b = lround(yi[k] * gain + sigma * gauss(&st));
+		long a = lround(yr[k] * gain + dc_i + sigma * gauss(&st)), b = lround(yi[k] * gain - dc_i + sigma * gauss(&st));
 		a = a > 511 ? 511 : a < -512 ? -512 : a;
 		b = b > 511 ? 511 : b < -512 ? -512 : b;
 		words[k] = ((uint32_t)(a & 0x3ff) << 10) | (uint32_t)(b & 0x3ff);
@@ -152,8 +152,8 @@ struct rx ue_rx(int sf, uint16_t rnti, const uint8_t id[6], int count)
 	esp_sdr_dl_set_cfo((float)cfo_hz);
 	const int start = esp_sdr_dl_refine_cp(words, count, START_TOLD);
 	o.len = esp_sdr_msg4_from_capture(words, count, start, sf, rnti, o.pdu, sizeof(o.pdu), &o.cce);
-	o.match = o.len > 0 ? esp_sdr_msg4_matches_request(o.pdu, (size_t)o.len, id) : 0;
-	o.setup = o.match == 1 ? esp_sdr_msg4_setup_request(o.pdu, (size_t)o.len, id, &o.sr) : 0;
+	o.match = o.len > 0 ? esp_sdr_msg4_contention(o.pdu, (size_t)o.len, id, NULL) : 0;
+	o.setup = o.match == 1 ? s3_lte_msg4_setup(o.pdu, (size_t)o.len, id, &o.sr) : 0;
 	return o;
 }
 

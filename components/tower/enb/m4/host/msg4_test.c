@@ -2,7 +2,7 @@
 /* Host verification of the tower's Msg4 (m4/enb_msg4.c, with the TC-RNTI DCI 1A of m4/enb_rar.c) against the S3
  * UE's real receive path:
  * rx_host.c's tower subframe, air and capture, then rach_handle_msg4's calls (esp_sdr_dl_refine_cp,
- * esp_sdr_msg4_from_capture, esp_sdr_msg4_matches_request, esp_sdr_msg4_setup_request).
+ * esp_sdr_msg4_from_capture, s3_lte_msg4_setup).
  * Also: the RRC bits against a hand-written bit string, the three MAC padding layouts through the UE's parser, the
  * SR helper, the C-RNTI TBS table against the UE's (srsRAN) table, negatives (wrong identity, wrong RNTI, no Msg4),
  * and an SNR sweep. Prints `rrc:` / `pdu:` hex lines for run.sh's tshark check.
@@ -99,8 +99,8 @@ static void test_pdu(void)
 		const int len = lens[i];
 		CHECK(enb_msg4_pdu(ccch, sdu, n, pdu, len) == 0, "len %d: enb_msg4_pdu failed", len);
 		struct esp_sdr_rrc_setup_sr sr = {0};
-		const int m = esp_sdr_msg4_matches_request(pdu, (size_t)len, ccch);
-		const int s = esp_sdr_msg4_setup_request(pdu, (size_t)len, ccch, &sr);
+		const int m = esp_sdr_msg4_contention(pdu, (size_t)len, ccch, NULL);
+		const int s = s3_lte_msg4_setup(pdu, (size_t)len, ccch, &sr);
 		printf("    %2d bytes: match %d setup %d SR %d/%u/%u transaction %u  ", len, m, s, sr.sr_present,
 		       sr.resource, sr.index, sr.transaction);
 		hex("pdu: ", pdu, len);
@@ -109,7 +109,7 @@ static void test_pdu(void)
 		uint8_t other[6];
 		memcpy(other, ccch, 6);
 		other[5] ^= 0x10;
-		CHECK(esp_sdr_msg4_matches_request(pdu, (size_t)len, other) == 0, "len %d: wrong identity matched", len);
+		CHECK(esp_sdr_msg4_contention(pdu, (size_t)len, other, NULL) == 0, "len %d: wrong identity matched", len);
 	}
 	CHECK(enb_msg4_pdu(ccch, sdu, n, pdu, 15) < 0, "15-byte PDU accepted");
 }
@@ -242,7 +242,7 @@ static void test_e2e(int quick)
 	other[0] ^= 0x01;
 	e2e(5, 1, 1, 0x0100, 0x0100, other, full, &o);
 	printf("    wrong identity: len %d match %d setup %d\n", o.len, o.match, o.setup);
-	CHECK(o.len == 19 && o.match == 0 && esp_sdr_msg4_setup_request(o.pdu, (size_t)o.len, other, &o.sr) == 0,
+	CHECK(o.len == 19 && o.match == 0 && s3_lte_msg4_setup(o.pdu, (size_t)o.len, other, &o.sr) == 0,
 	      "another UE's identity matched");
 	e2e(5, 1, 1, 0x0100, 0x0101, ccch, full, &o);
 	printf("    wrong RNTI (sent 0x0100, UE 0x0101): len %d CCE %d\n", o.len, o.cce);
@@ -276,8 +276,44 @@ static void test_e2e(int quick)
 		printf("    %+3.0f dB: %d of %d, live overlay %d of %d\n", snrs[k], ok, ns, lv, ns);
 		if (snrs[k] >= 5) CHECK(ok == ns && lv == ns, "5 dB sweep %d, %d of %d", ok, lv, ns);
 	}
-	snr_db = 5.0;
+	snr_db = 2.0;
+	cfo_hz = -4000.0;
+	for (dc_i = 0.0; dc_i <= 150.0; dc_i += 50.0) {
+		int ok = 0;
+		for (int s = 1; s <= ns; s++) seed = (unsigned)s, ok += e2e(5, 1, 2, 0x0100, 0x0100, ccch, 12000, NULL) == 1, esp_sdr_msg4_forget();
+		printf("    2 dB, 4 kHz off, the receiver's DC at %3.0f of a peak of 400: %d of %d\n", dc_i, ok, ns);
+		CHECK(ok == ns, "DC %.0f: %d of %d", dc_i, ok, ns);
+	}
+	dc_i = 0.0, snr_db = -5.0;
+	int first = 0, third = 0;
+	for (int s = 1; s <= ns; s++) {	/* the soft bits of the repeats add up */
+		for (int copy = 1, got = 0; copy <= 3 && !got; copy++) seed = (unsigned)(97 * s + copy), got = e2e(5, 1, 2, 0x0100, 0x0100, ccch, full, NULL) == 1, first += got && copy == 1, third += got;
+		esp_sdr_msg4_forget();
+	}
+	printf("    -5 dB: read from the first copy %d of %d, within three %d\n", first, ns, third);
+	CHECK(quick || (third * 10 >= ns * 9 && third > first), "HARQ: %d of %d", third, ns);
+	cfo_hz = 0.0, snr_db = 5.0;
 	seed = 1;
+}
+
+/* The phone at rest follows our cell's subframe 9: without a page it has the pilots of symbols 0 and 4 only. */
+static void test_track(void)
+{
+	double worst = 0;
+	for (int s = 1; s <= 20; s++) {
+		float coherence;
+		const double off = 100.0 * s - 1050.0;
+		cfo_hz = off, seed = (unsigned)s, snr_db = 5.0;
+		CHECK(build_sf(9, 0, 0, NULL) == 0, "subframe 9");
+		memset(iq + 2 * 5 * ENB_ST_SYM_WORDS + 400, 0, sizeof(iq[0]) * (2 * ENB_SF_OUT - 2 * 5 * ENB_ST_SYM_WORDS - 400));
+		capture(RX_WORDS);
+		esp_sdr_dl_set_cfo(0);
+		CHECK(esp_sdr_dl_track_cfo(words, RX_WORDS, START_TOLD, 9, &coherence) == 0 && coherence > 0.5f, "coherence %.2f", coherence);
+		worst = fmax(worst, fabs(esp_sdr_dl_get_cfo() - off));
+	}
+	printf("[8] The carrier's offset from a subframe with half its pilots, 5 dB: at most %.0f Hz wrong\n", worst);
+	CHECK(worst < 150, "%.0f Hz", worst);
+	cfo_hz = 0, seed = 1;
 }
 
 static void test_phich(void)
@@ -418,6 +454,7 @@ int main(int argc, char **argv)
 	test_pdu();
 	test_dci();
 	test_e2e(quick);
+	test_track();
 	test_phich();
 	test_dci0();
 	test_big(quick);

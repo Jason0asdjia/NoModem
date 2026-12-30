@@ -110,7 +110,9 @@ static void read_dci(const struct nr_dl_slot *s, enum nr_kind kind, struct nr_dc
 		d->harq = (int)take(&p, 4), d->tpc = (int)take(&p, 2);
 		return;
 	}
+	const bool short_only = kind == NR_PG && (take(&p, 10) >> 8) == 2;	/* no paging message, only a sign (7.3.1.2.1) */
 	const int riv = (int)take(&p, blocks_bits(n)), row = d->row = (int)take(&p, 4);
+	d->call = kind == NR_TC && riv == (1 << blocks_bits(n)) - 1;
 	const bool interleaved = take(&p, 1);
 	d->mcs = (int)take(&p, 5);
 	d->prbs = riv / n + 1, d->prb = riv % n;
@@ -123,9 +125,9 @@ static void read_dci(const struct nr_dl_slot *s, enum nr_kind kind, struct nr_dc
 		if (row < s->ntimes && !s->times[row].type_b && (s->times[row].k == 0 || s->times[row].k == 0xff))
 			d->symbol = s->times[row].symbol, d->symbols = s->times[row].symbols;
 	}
-	const int scale = kind == NR_RA ? (int)take(&p, 2) : 0;
+	const int scale = kind == NR_RA || kind == NR_PG ? (int)take(&p, 2) : 0;
 	if (kind == NR_TC) d->ndi = take(&p, 1);
-	if (kind != NR_RA) d->rv = (int)take(&p, 2);
+	if (kind == NR_SI || kind == NR_TC) d->rv = (int)take(&p, 2);
 	if (kind == NR_TC) {
 		d->harq = (int)take(&p, 4);
 		(void)take(&p, 2);
@@ -133,7 +135,7 @@ static void read_dci(const struct nr_dl_slot *s, enum nr_kind kind, struct nr_dc
 	}
 	int data = 0;
 	for (int l = d->symbol; l < d->symbol + d->symbols; l++) data += !nr_is_pilot(s->first_pilot, d->symbol, d->symbols, l);
-	if (!interleaved && d->symbols && d->prb >= 0 && d->prb + d->prbs <= NR_CORESET0_PRB) d->tbs = nr_block_size(d->mcs, d->prbs, data, scale);
+	if (!interleaved && !short_only && d->symbols && d->prb >= 0 && d->prb + d->prbs <= NR_CORESET0_PRB) d->tbs = nr_block_size(d->mcs, d->prbs, data, scale);
 }
 
 int nr_dl_control(const struct nr_dl_slot *s, uint16_t rnti, enum nr_kind kind, uint8_t *mem, struct nr_dci *d)
@@ -205,6 +207,8 @@ int nr_dl_control(const struct nr_dl_slot *s, uint16_t rnti, enum nr_kind kind, 
 		if (differs) continue;
 		memset(d, 0, sizeof(*d));
 		d->cce = tries[t][0], d->cces = cces, d->strength = sum / (t ? 72.0f : 144.0f);
+		const float full = (float)(32 << s->shift) * 512.0f;
+		d->level = (there[0] + there[1]) / ((t ? 72.0f : 144.0f) * full * full);
 		memcpy(d->bits, u, (size_t)size);
 		read_dci(s, kind, d);
 		return 1;

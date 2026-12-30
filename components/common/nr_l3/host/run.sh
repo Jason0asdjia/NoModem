@@ -16,7 +16,7 @@ cc $flags "$here/rrc_test.c" "$l3/nr_rrc.c" -o rrc_test
 cc $flags "$here/link_test.c" "$l3/nr_link.c" "$l3/nr_rrc.c" $crypt -o link_test
 cc $flags $small "$here/link_test.c" "$l3/nr_link.c" "$l3/nr_rrc.c" $crypt -o link_test_small
 cc $flags -DNR_SDU_BYTES=288 -DNR_RX_BYTES=1152 -DNR_TX_BYTES=1024 "$here/link_test.c" "$l3/nr_link.c" "$l3/nr_rrc.c" $crypt -o link_test_two
-all="$here/cell_test.c $l3/nr_call.c $l3/nr_ue.c $l3/nr_core.c $l3/nr_nas.c $repo/components/common/sms/sms.c $l3/nr_rrc.c $l3/nr_link.c $crypt $core/tower_attach.c $core/tower_core.c $core/tower_dl.c $ue/s3_softsim.c $ue/s3_lte_dl.c
+all="$here/cell_test.c $l3/nr_ue.c $l3/nr_core.c $l3/nr_nas.c $repo/components/common/sms/sms.c $l3/nr_rrc.c $l3/nr_link.c $crypt $core/tower_attach.c $core/tower_core.c $core/tower_dl.c $ue/s3_softsim.c $ue/s3_lte_dl.c
  $uicc/utils/ss_profile.c $ss/milenage/milenage.c $ss/milenage/milenage_usim.c"
 cc $flags -DNR_SDU_BYTES=288 -DNR_RX_BYTES=1152 -DNR_TX_BYTES=1024 $all -o cell_test
 host="-DTOWER_HOST=1 -DS3_LTE_RLC_SDU_BYTES=876 -DS3_LTE_RLC_HOLD_BYTES=192 -DNR_SDU_BYTES=912 -DNR_TX_BYTES=1456"	# as in the 5G cell's lab build

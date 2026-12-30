@@ -6,6 +6,7 @@
 
 #include "s3_lte_dl.h"
 #include "s3_lte_sec.h"
+#include "sms.h"
 
 /* The soft SIM: profile, provisioning, attach request and authentication (s3_softsim.c,
  * s3_softsim_provision.c). */
@@ -14,6 +15,8 @@ struct s3_softsim_profile {
 	char imsi[16];
 	uint8_t key[16];
 	uint8_t opc[16];
+	uint16_t classes;	/* lte_ue.h */
+	char center[21];	/* the message centre's number, "": none in the profile */
 };
 
 struct s3_softsim_sequence {
@@ -39,6 +42,11 @@ int s3_softsim_install(const char *hex, size_t len);
 void s3_softsim_set(const struct s3_softsim_profile *profile);
 bool s3_softsim_loaded(void);
 void s3_softsim_clear(void);
+/* A copy of the profile that outlasts a reset (RTC memory, with a checksum), or none any more. */
+void s3_softsim_keep(bool on);
+/* Once after a boot, before anything else: the copy is wiped, and after a crash loaded again: true. The next hold then goes on with the session
+ * the network knows. Otherwise the old session is forgotten, too. */
+bool s3_softsim_recall(bool crashed);
 
 /* The Msg3's RRCConnectionRequest, and with it the choice: attach anew, or come back (s3_softsim_hold_on). */
 void s3_softsim_msg3(uint8_t ccch[6]);
@@ -142,6 +150,7 @@ enum s3_lte_nas_auth {
 	S3_LTE_NAS_ESM_INFO_RESPONSE = 0x42,	/* ESM Information Response */
 	S3_LTE_NAS_ATTACH_COMPLETE = 0x43,	/* Attach Complete (Attach Accept stored) */
 	S3_LTE_NAS_TEXT = 0x44,			/* CP-ACK for a part of a text message */
+	S3_LTE_NAS_OTHER = 0x45,		/* An identity, a new GUTI, a detach, a change of the bearer: answered */
 };
 
 /* Default EPS bearer of the attach (TS 24.301 8.2.1, 8.3.6) and its DRB. */
@@ -164,15 +173,17 @@ struct s3_lte_bearer {
 
 /* Text messages over NAS (TS 24.301 5.6.3, the inside: sms.h), one of ours at a time. */
 struct s3_lte_texts {
-	void (*in)(void *arg, const char *from, const char *text);
-	void (*done)(void *arg, bool ok);	/* The network has our text, or it failed */
-	void *arg;
-	uint8_t cp[184];		/* Ours */
-	volatile uint8_t size;		/* 0: none */
+	struct nr_inbox box;
+	void (*done)(void *arg, bool ok);	/* The network has our text, or it failed; arg: the box's */
+	uint8_t cp[NR_TEXT_PARTS][184];	/* Ours, part by part: the first one goes, then the others move up */
+	volatile uint8_t size[NR_TEXT_PARTS + 1];	/* 0: none */
 	bool sent;			/* ... it waits for the network's report */
-	uint8_t ref;
+	uint8_t ref, tries;		/* tries: the network had no room for this part so often */
 	uint8_t report[7], report_size;	/* For the text that came: follows our CP-ACK */
+	struct nr_text got;		/* The last one, as read: too large for the stack */
 };
+/* The report for cp[0] is here (or none will come): the next part is due, the same once more (cause: 24.011 table 8.4), or all is done. */
+void s3_lte_text_done(struct s3_lte_texts *x, bool ok, uint8_t cause);
 extern struct s3_lte_texts *s3_lte_texts;	/* NULL: none are asked for, none read */
 
 /* This session's Reconfiguration SR/CQI, NULL before one came. */
@@ -206,6 +217,7 @@ enum s3_lte_srb_reply {
 	S3_LTE_REPLY_RECONFIG_COMPLETE,
 	S3_LTE_REPLY_ATTACH_COMPLETE,
 	S3_LTE_REPLY_TEXT,	/* A part of a text message */
+	S3_LTE_REPLY_OTHER,	/* S3_LTE_NAS_OTHER */
 	S3_LTE_REPLY_UDP_DNS,	/* Not SRB: the DNS query on the default bearer (s3_lte_up.c) */
 };
 
@@ -265,7 +277,7 @@ int s3_softsim_answer_srb1(uint8_t *pdcp, size_t size, struct s3_lte_srb1_event 
 int s3_softsim_srb1_followup(struct s3_lte_srb1_event *ev, uint8_t *out, size_t capacity);
 
 /* Ask for text messages from the next attach on; in NULL: not. */
-void s3_softsim_texts(void (*in)(void *arg, const char *from, const char *text), void (*done)(void *arg, bool ok), void *arg);
+void s3_softsim_texts(bool (*in)(void *arg, const char *from, const char *text), void (*done)(void *arg, bool ok), void *arg);
 /* A text to go, from any task. 0, -EBUSY: the last one is still on its way, -EINVAL: too long, -ENOTSUP: not asked for. */
 int s3_softsim_text_put(const char *number, const char *text);
 /* The radio task: is one due on this link? Its PDU then (as s3_lte_srb1_text). */

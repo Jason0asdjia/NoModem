@@ -43,10 +43,10 @@ phone and as the cell. This is where it stands today:
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Find the network** | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Sign in with a SIM** | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| **Get data** | 🟡 | ✅ | ✅ | ✅ | ⬜ | ✅ |
-| **SMS (send, receive)** | ⬜ | ✅ | 🟡 | ✅ | ⬜ | ✅ |
-| **Phone call** | ⬜ | 🟡 | ⬜ | ⬜ | 🟡 | 🟡 |
-| **All features** | **0 %** | **67 %** | **77 %** | **79 %** | **14 %** | **80 %** |
+| **Get data** | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
+| **SMS (send, receive)** | ⬜ | ✅ | 🟡 | ✅ | 🟡 | ✅ |
+| **Phone call** | ⬜ | 🟡 | ⬜ | ⬜ | ⬜ | ⬜ |
+| **All features** | **0 %** | **67 %** | **85 %** | **79 %** | **14 %** | **80 %** |
 
 ✅ works with equipment we did not build · 🟡 partly, or only between our own boards · ⬜ not yet
 
@@ -60,32 +60,37 @@ phone and as the cell. This is where it stands today:
 
 | | 3G phone | 3G cell | 4G phone | 4G cell | 5G phone | 5G cell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Confirmed** | **0 of 11** | **8 of 12** | **10 of 13** | **11 of 14** | **2 of 14** | **12 of 15** |
+| **Confirmed** | **0 of 11** | **8 of 12** | **11 of 13** | **11 of 14** | **2 of 14** | **12 of 15** |
 | Find the cell / be found | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Read / send the cell's settings | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Sign in with a SIM | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | Encryption | ⬜ | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | IP address | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | Ping and DNS | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| Internet (UDP, TCP) | ⬜ | ✅ | ✅ | ✅ | ⬜ | ✅ |
-| SMS | ⬜ | ✅ | 🟡 | ✅ | ⬜ | ✅ |
-| Phone calls | ⬜ | 🟡 | ⬜ | ⬜ | 🟡 | 🟡 |
+| Internet (UDP, TCP) | ⬜ | ✅ | ✅ | ✅ | 🟡 | ✅ |
+| SMS | ⬜ | ✅ | 🟡 | ✅ | 🟡 | ✅ |
+| Phone calls | ⬜ | 🟡 | ⬜ | ⬜ | ⬜ | ⬜ |
 | Comes back after a lost link | ⬜ | 🟡 | ✅ | ✅ | 🟡 | ✅ |
-| Stable for 10 minutes | ⬜ | 🟡 | 🟡 | ✅ | 🟡 | ✅ |
+| Stable for 10 minutes | ⬜ | 🟡 | ✅ | ✅ | 🟡 | ✅ |
 | 10 MHz wide | – | – | ✅ | ✅ | 🟡 | ✅ |
 | 20 MHz wide | – | – | ✅ | ⬜ | 🟡 | 🟡 |
 | 30 MHz wide | – | – | – | – | 🟡 | 🟡 |
 | Several phones at once | – | 🟡 | – | 🟡 | – | ✅ |
 
-- **4G phone:** on a lab's 20 MHz base station it kept its address through 8 of 10 runs of 10 minutes, and 363 of 379 name
-  lookups were answered within 10 s. One run lost the link once; one ended in a restart, a rare crash (2 in about 12 hours
-  of links) whose cause is not found yet. After a quiet time the next answer takes about 3 s, now and then up to 10. The
-  10 MHz code changed a lot since its last run on a lab's cell. Text messages work between our own phone and our own cell
-  only.
+- **4G phone:** on a lab's 20 MHz base station it kept its address through 9 of 9 runs of 10 minutes, and 396 of 396 name
+  lookups were answered (12 times asked again, the slowest after 15 s); these runs span the last four builds, all within one night. A
+  rare crash (2 in about 12 hours of links before that) is not explained yet; after one forced at the console the phone had
+  its address again by itself within 5 s. On our own 10 MHz cell, over a cable, it had an address 2 to 18 s after the start.
+  Text messages went both ways there, special letters too, and one of 400 letters was there and back after 8 s; after a rest
+  of 190 s it had a text 1 s after it was sent, 7 of 7 times. The 10 MHz code has not met a cell of another maker
+  since it changed. Real phone calls need a call server (IMS) and stay out.
 - **4G cell:** one Android phone at a time, about 6 kB/s down and 4 kB/s up; 600 of 600 pings in 10 minutes. Text messages go
   both ways, also when the phone was idle.
-- **5G phone:** on two tries a lab's network refused our card before the SIM check. On our own cell everything up to a test
-  call works, with a made-up voice and a program on a PC at the other end.
+- **5G phone:** on two tries a lab's network refused our card before the SIM check: no 5G for this card. On our own cell, over a
+  cable, it was online after 3.5 s, had 621 of 621 pings answered in 10 minutes (70 ms on the mean), looked up names, loaded a file of
+  200 kB at 5.2 kB/s, and sent and got text messages; one of 209 letters arrived in two parts. After five rests of about 190 s it was
+  back at once: a ping answered within 0.3 s, or the cell's text there within a second. When the cell was gone for 8 s it kept its
+  address; when it was gone for about 45 s it signed in again by itself, some 2 s after the cell was back (one try each).
 - **5G cell:** the modem held a link for 12 minutes, 726 of 726 pings, 3 to 5 kB/s down. 20 and 30 MHz are only announced: all
   it sends and hears fits in 10 MHz.
 - **3G cell:** tested with one Android phone. Two boards (one sends, one hears): signed in after 4 s; text messages both ways;

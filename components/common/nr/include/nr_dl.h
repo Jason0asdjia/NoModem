@@ -53,15 +53,15 @@ void nr_dl_tones(const struct nr_dl_slot *s, const uint32_t *words, int l, int16
 enum nr_kind { NR_SI, NR_RA, NR_TC, NR_PG };	/* SIB1, the random access response, Msg4 (and all of a connection), paging */
 struct nr_dci {
 	bool uplink;		/* DCI 0_0: prb, prbs, row, mcs, ndi, rv, tpc count; prb: in the uplink bandwidth part */
+	bool call;		/* no block: the cell wants a random access (a "PDCCH order") */
 	bool ndi, hop;		/* ndi: turns over with every new block */
 	int row;		/* of SIB1's time list */
 	int cce, cces;
 	int prb, prbs, symbol, symbols, mcs, rv, tbs;	/* prb: from tone0's block on. tbs 0: not a block this receiver reads */
 	int harq, tpc, pucch, k1;	/* Msg4's answer: resource indicator, slots */
-	int k0k2;		/* an order of the phone's own space: slots to its block (up) */
 	int seed;		/* which of the pilots' identities */
 	bool dense;		/* data between the pilots */
-	float strength;		/* its pilots' power over the noise around them; 0: not measured */
+	float strength, level;	/* its pilots' power: over the noise around them, and as such (full scale: 1); 0: not measured */
 	uint8_t bits[NR_DCI_BITS];
 };
 /* A DCI with this RNTI, on 8 or 4 CCEs: 1, or 0. Needs the tones of symbol 0. */

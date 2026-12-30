@@ -21,13 +21,12 @@ enum nr_ue_state {
 struct nr_ue {
 	/* Set by the owner, kept by nr_ue_init(). Callbacks may be NULL. */
 	void (*ip_in)(void *context, const uint8_t *ip, size_t size);
-	void (*text_in)(void *context, const char *from, const char *text);
+	struct nr_inbox *inbox;		/* where texts go (sms.h); NULL: none are asked for, and one that comes all the same is not acknowledged, so the network keeps it */
 	bool (*can)(void *context, const struct nr_ded *ded);	/* whether the radio can do these settings; asked before the network is told yes */
 	void *context;
 	const char *dnn;		/* the data network's name in length-prefixed labels ("\3lab"), NULL: the network's own choice */
 	uint8_t home_digits;		/* how many digits of the card's number are its network's code: 2 or 3; 0: 2, but at home as many as the cell says */
 	uint8_t network;		/* which of SIB1's networks nr_ue_cell() names: 0 the first one */
-	bool no_texts;			/* ask for no text messages; one that comes all the same is not acknowledged, so the network keeps it */
 	/* To read. */
 	uint8_t state, cause;		/* enum nr_ue_state; the network's cause (5GMM, or 5GSM with session_cause) */
 	uint8_t session_cause;
@@ -78,7 +77,8 @@ static inline size_t nr_ue_waiting(const struct nr_ue *u) { return nr_link_waiti
 void nr_ue_tick(struct nr_ue *u, uint32_t now);
 /* 0, -EAGAIN (full), -EMSGSIZE, -ENOTCONN (no connection: a service request, nr_ue_msg3(), brings the bearer back) */
 int nr_ue_send_ip(struct nr_ue *u, const uint8_t *ip, size_t size);
-int nr_ue_send_text(struct nr_ue *u, const char *number, const char *text);
+/* Part 0 of a text and so on, each when the one before is reported. -ENOENT: it has no such part. text NULL: there is room again (after inbox->full). */
+int nr_ue_send_text(struct nr_ue *u, const char *number, const char *text, unsigned part);
 int nr_ue_leave(struct nr_ue *u);	/* deregistration, switched off: no answer follows */
 /* A message of the paging channel: whether it calls this phone; then nr_ue_msg3(). Where to listen (38.304 7.1): UE_ID is nr_ue_id(). */
 bool nr_ue_paged(struct nr_ue *u, const uint8_t *msg, size_t n);

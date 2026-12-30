@@ -5,3 +5,6 @@ CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 # CONFIG_ESPTOOLPY_FLASHMODE_QIO is not set
 # the receive-only decoders for any cell (the scanner's search, shared)
 CONFIG_LTE_PHY_ANY_CELL=y
+# the radio behind the network interface; its transmit step fits our cable
+CONFIG_LTE_RADIO_5G=y
+CONFIG_LTE_NETIF_TX_GAIN=15

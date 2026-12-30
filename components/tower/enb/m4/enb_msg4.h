@@ -8,7 +8,7 @@
  *  - enb_msg4_pdu: the MAC PDU (36.321 6.1.2, 6.1.3.4): UE Contention Resolution Identity CE (LCID 11100), the CCCH
  *    SDU (LCID 00000), padding.
  *  - enb_msg4_pdsch: its PDSCH, for the DCI 1A that enb_m4.c prepared; enb_dl1a_band places it in the centre band.
- * Read back on the S3 UE by esp_sdr_msg4_from_capture, esp_sdr_msg4_matches_request and esp_sdr_msg4_setup_request
+ * Read back on the S3 UE by esp_sdr_msg4_from_capture, s3_lte_msg4_setup
  * (lte_phy), as rach_handle_msg4 does (components/modem/lte_ue/lte_ue_access.c). Portable C. */
 #ifndef ENB_MSG4_H_
 #define ENB_MSG4_H_

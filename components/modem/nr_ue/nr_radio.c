@@ -66,7 +66,10 @@ static void helper(void *arg)
 	if (!answer || !r->found || !r->d.tbs) return;
 	answer->r = nr_pucch_resource(r->d.cce, r->look ? ((const struct nr_look *)r->user)->wide.cces : NR_CORESET0_PRB / 6, r->d.pucch);
 	answer->slot = (r->s->slot + r->d.k1) % 10;
-	answer->own = answer->request >> r->d.k1 & 1 ? answer->set + answer->sets : answer->sets ? answer->set + r->d.pucch % answer->sets : NULL;
+	const struct nr_place *const place = answer->sets ? answer->set + r->d.pucch % answer->sets : NULL;
+	const bool asks = answer->request >> r->d.k1 & 1;	/* a request too: the answer goes to its place, a brief one says it itself */
+	answer->both = place ? *place : (struct nr_place){0}, answer->both.also = asks;
+	answer->own = asks && !(place && place->brief) ? answer->set + answer->sets : place ? &answer->both : NULL;
 	nr_pucch_begin(answer, room[0]);
 	while (!__atomic_load_n(&stopped, __ATOMIC_SEQ_CST)) {
 	}

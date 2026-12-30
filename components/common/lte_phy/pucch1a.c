@@ -135,6 +135,7 @@ static int pucch1a_build(const struct esp_sdr_pucch1a_config *cfg, const uint16_
 	cplxf base[12];
 	unsigned previous_group = 30;
 	const cplxf bit = ack ? -1.0f : 1.0f;
+	const unsigned symbols = cfg->cut ? 6 : 7;	/* of slot 1, whose cover then is one of three (36.211 table 5.4.1-3) */
 	for (unsigned slot = 0; slot < 2; slot++) {
 		frame->prb[slot] = place[0].prb[slot];
 		unsigned group = cfg->pci % 30U;
@@ -162,8 +163,10 @@ static int pucch1a_build(const struct esp_sdr_pucch1a_config *cfg, const uint16_
 				cs[i] = (cell_shift + place[i].shift[slot]) % 12U;
 				/* Pilots in symbols 2-4; the other four carry the BPSK bit and the slot's orthogonal cover. */
 				const cplxf data_phase = place[i].odd[slot] ? bit * I : bit;
-				w[i] = l >= 2 && l <= 4 ? phase[(4U * occ * (l - 2U)) % 12U] :
-				       data_phase * (float)data_cover[occ][l < 2 ? l : l - 3U];
+				const unsigned d = l < 2 ? l : l - 3U;
+				if (slot && l >= symbols) w[i] = 0.0f;
+				else w[i] = l >= 2 && l <= 4 ? phase[(4U * occ * (l - 2U)) % 12U] :
+				       slot && cfg->cut ? data_phase * phase[4U * occ * d % 12U] : data_phase * (float)data_cover[occ][d];
 				unsigned phase_index = 0;
 				for (unsigned k = 0; k < 12; k++) {
 					symbol[k] += base[k] * phase[phase_index] * w[i];

@@ -42,6 +42,14 @@ int lte_regs_make_m(int pci, int nprb, int phich_res, bool phich_ext, int phich_
 /* The REG tables of a 50 PRB cell (normal CP, esp_sdr_dl_set_ports()), needed by every control channel decoder: MIB's PHICH
  * resource (0..3: Ng 1/6, 1/2, 1, 2) and duration. 0 or -1. */
 int esp_sdr_cell_regs_build(int pci, int phich_res, bool phich_ext);
+extern unsigned cell_phich_groups;	/* of that cell: 2 to 13 */
+/* PHICH resource of a PUSCH at rb with DCI 0 field n_dmrs (36.213 9.1.2), as the RB that has it with n_DMRS 0, which
+ * esp_sdr_phich_ack() assumes. */
+static inline unsigned setup_phich_rb(unsigned rb, unsigned n_dmrs)
+{
+	const unsigned n = cell_phich_groups;
+	return n * ((rb / n + n_dmrs) % 8U) + (rb + n_dmrs) % n;
+}
 /* The cell's antenna ports (MIB): 1 or 2 (default), or 4 for the any-cell decoders. */
 void esp_sdr_dl_set_ports(int ports);
 
@@ -62,7 +70,7 @@ int esp_sdr_dl_track_cfo(const uint32_t *words, int n, int start, int sf, float 
 float esp_sdr_dl_get_cfo(void);
 int esp_sdr_pcfich(const uint32_t* words, int n, int start, int sf, int* cfi_out, float* metric_out);
 int esp_sdr_sib1_from_capture(const uint32_t* words, int n, uint8_t* out);
-struct esp_sdr_rar_dl_grant { int rb_start, nprb, K, rv, cce; };
+struct esp_sdr_rar_dl_grant { int rb_start, nprb, K, rv, cce, process; };	/* process: its number and the NDI */
 
 #define ESP_SDR_RAR_CODEBLOCK_BYTES 35U /* Largest supported block, including the CRC. */
 #define ESP_SDR_RAR_CRC_BYTES 3U
@@ -75,15 +83,26 @@ int esp_sdr_rar_from_ra_capture(const uint32_t *words, int n, int start, int sub
 #define ESP_SDR_MSG4_CODEBLOCK_BYTES 128U /* Includes the transport-block CRC. */
 
 /* Decode a localized QPSK DCI 1A/PDSCH for a Temp C-RNTI (10 MHz cell). Returns the MAC PDU length, 0 for no
- * CRC-valid PDU, or -errno; *grant_cce: the DCI's first CCE, -1 if none. */
+ * CRC-valid PDU, or -errno; *grant_cce: the DCI's first CCE, -1 if none. The soft bits of a block not read are kept and
+ * added to its repeats' (HARQ), until esp_sdr_msg4_forget(). */
 int esp_sdr_msg4_from_capture(const uint32_t *words, int n, int start, int subframe, uint16_t rnti,
 			      uint8_t *out, size_t out_size, int *grant_cce);
+void esp_sdr_msg4_forget(void);
+float esp_sdr_dl_level(void);	/* counts rms, without the DC, of the last sync or whole subframe */
 #define ESP_SDR_MSG3_CCCH_BYTES 6U
 void esp_sdr_msg3_request(uint8_t ccch[ESP_SDR_MSG3_CCCH_BYTES], const uint8_t random_id[5]);
 /* Msg3 MAC PDU of tbs_bytes for the UL-CCCH request ccch (NULL: the fixture); ccch[0] 0x3B is the knock (C-RNTI
  * CE ccch[1..2], short BSR ccch[3]). */
 int esp_sdr_msg3_mac_pdu(uint8_t *out, uint32_t tbs_bytes, const uint8_t *ccch);
-int esp_sdr_msg4_matches_request(const uint8_t *pdu, size_t size, const uint8_t *ccch);
+/* The CCCH message of a Msg4 (its RRC part: s3_lte_msg4_setup) and its timing command. */
+struct esp_sdr_dl_ccch {
+	const uint8_t *bytes;
+	size_t size;
+	uint8_t ta_command;
+	bool ta_present;
+};
+/* 1: the Msg4 answers this request, 0: another phone's, else -errno. ccch may be NULL. */
+int esp_sdr_msg4_contention(const uint8_t *pdu, size_t size, const uint8_t *request, struct esp_sdr_dl_ccch *ccch);
 /* Dedicated config from RRCConnectionSetup; CQI/RI fields give the periodic occasions (TS 36.213 7.2.2) where a
  * PUSCH must carry UCI. Raw ASN.1 index values. */
 struct esp_sdr_rrc_setup_sr {
@@ -103,10 +122,12 @@ struct esp_sdr_rrc_setup_sr {
 	uint16_t beta;               /* betaOffset-ACK, -RI, -CQI-Index, 4 bits each */
 	uint16_t t_poll_ms;          /* SRB1 t-PollRetransmit */
 	uint8_t wait_s;              /* waitTime of an RRCConnectionReject */
+	uint8_t tm;                  /* transmission mode, 1 to 8 */
+	bool ours;                   /* a block without a message named our request: the setup may come in the next one, which does not */
 };
-/* 1: *sr is the RRCConnectionSetup for the request; 0: another phone's; -ECONNREFUSED: an RRCConnectionReject; else -errno. */
-int esp_sdr_msg4_setup_request(const uint8_t *pdu, size_t size, const uint8_t *ccch,
-			      struct esp_sdr_rrc_setup_sr *sr);
+/* The downlink's transmission mode (36.213 7.1) from now on: with it comes the second DCI format that our own grants may have, beside 1A:
+ * modes 1, 2 (before any setup) and 7: format 1; 3: 2A; 4: 2. */
+void esp_sdr_dl_set_tm(unsigned tm);
 
 /* Normal-duration FDD PHICH with n_DMRS = 0 (10 MHz cell). Returns 0 NACK, 1 ACK, or -errno. */
 int esp_sdr_phich_ack(const uint32_t *words, int n, int start, int subframe,
@@ -147,14 +168,32 @@ struct esp_sdr_sib2_rach {
 	uint8_t prach_index, prach_rb, zcz, group_a_preambles;
 	uint8_t rar_window, contention_timer, max_msg3_tx;
 	uint8_t pucch_delta_shift, pucch_cqi_prbs, pucch_cs;
-	bool high_speed, extended_ul_cp, pusch_ref_nondefault;
+	bool high_speed, extended_ul_cp;
+	/* The PUSCH's pilots (36.211 5.5.1.3, 5.5.1.4, 5.5.2.1.1), as in the message. */
+	bool group_hopping, sequence_hopping;
+	uint8_t pusch_group, pusch_shift;
+	uint8_t srs;	/* the cell's sounding: 0x80, bit 4 to 6 its bandwidth, bit 0 to 3 its subframes; 0: none */
+	bool srs_ack;	/* PUCCH leaves the last symbol of those subframes free */
 	uint16_t mbsfn;	/* bit n: subframe n is an MBSFN one in every frame, it carries no data block of ours */
+	uint16_t paging_cycle, paging_nb;	/* frames; nB in 32nds of it */
 };
 int esp_sdr_sib2_parse(const uint8_t *si, size_t size, struct esp_sdr_sib2_rach *rach);
 bool esp_sdr_prach_format0_opportunity(unsigned index, unsigned sfn, unsigned subframe);
-/* Read a CRC-checked localized format 1A SI-RNTI transmission. */
-int esp_sdr_si_from_capture(const uint32_t *words, int n, int start, int sf,
+/* Subframe sf is one of the cell's sounding (36.211 table 5.5.3.3-1); and does a PUSCH of n blocks from rb lie in its band (nprb: the uplink's
+ * width)? That one then leaves out its last symbol, a Msg3 never (as srsRAN's phone and cell do). */
+bool esp_sdr_srs_subframe(const struct esp_sdr_sib2_rach *c, unsigned sf);
+bool esp_sdr_srs_cuts(const struct esp_sdr_sib2_rach *c, unsigned nprb, unsigned sf, unsigned rb, unsigned n);
+/* Subframes from sf of frame sfn to the next one where the cell pages the phone whose IMSI mod 1024 is id (36.304 7.1). */
+unsigned esp_sdr_paging_wait(const struct esp_sdr_sib2_rach *c, unsigned id, unsigned sfn, unsigned sf);
+/* Does this PCCH message call the phone with this S-TMSI? */
+bool esp_sdr_paged(const uint8_t *pcch, size_t size, const uint8_t tmsi[5]);
+/* Read a CRC-checked localized format 1A transmission of the common channels: SI-RNTI 0xffff, P-RNTI 0xfffe. */
+int esp_sdr_common_from_capture(const uint32_t *words, int n, int start, int sf, uint16_t rnti,
 			   uint8_t *out, size_t capacity);
+static inline int esp_sdr_si_from_capture(const uint32_t *words, int n, int start, int sf, uint8_t *out, size_t capacity)
+{
+	return esp_sdr_common_from_capture(words, n, start, sf, 0xffff, out, capacity);
+}
 void esp_sdr_dl_set_pci(int pci);
 int esp_sdr_dl_get_pci(void);	/* -1: not known */
 /* The number of the cell on this carrier (any capture of a subframe with its CRS in both slots), set for the decoders: 0,
@@ -175,7 +214,7 @@ int esp_sdr_dl_refine_cp_tracked(const uint32_t *words, int n, int nominal, int 
 /* C-RNTI downlink after RRC setup (the cell's PCI, 50 PRB, 2 CRS ports, FDD): DCI 1A and DCI 2 search, then the
  * single-codeword PDSCH (2-port transmit diversity, or rank-1 TPMI 0..3 for DCI 2 precoding 1..4). Allocation
  * types 0, 1 and localized 2; QPSK and 16QAM; one code block; no soft combining. */
-enum esp_sdr_dl_format { ESP_SDR_DL_DCI_1A = 1, ESP_SDR_DL_DCI_2 = 2 };
+enum esp_sdr_dl_format { ESP_SDR_DL_DCI_1A = 1, ESP_SDR_DL_DCI_2 = 2, ESP_SDR_DL_DCI_1, ESP_SDR_DL_DCI_2A };
 struct esp_sdr_dl_assignment {
 	uint64_t prb_mask;   /* bit n = PRB n */
 	uint16_t tbs;        /* transport block bits, without the CRC */

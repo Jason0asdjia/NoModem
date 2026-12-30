@@ -127,19 +127,45 @@ static int answer_auth(const struct s3_softsim_profile *profile, struct s3_softs
 	       rc == -EACCES ? auth_failure(S3_LTE_EMM_CAUSE_MAC_FAILURE, NULL, out) : rc;
 }
 
-/* Mobile identity IE with the IMEISV (TS 24.008 10.5.1.4). */
-static size_t imeisv_ie(uint8_t *out)
+static const char imeisv[] = S3_LTE_NAS_IMEISV;
+_Static_assert(sizeof(imeisv) == 17, "IMEISV needs 16 digits");
+
+/* A mobile identity behind its length (TS 24.008 10.5.1.4), type: 1 IMSI, 2 IMEI, 3 IMEISV, else none. Returns the bytes, 9 or 10 at most. */
+static size_t identity(unsigned type, const char *imsi, uint8_t *out)
 {
-	static const char digits[] = S3_LTE_NAS_IMEISV;
-	_Static_assert(sizeof(digits) == 17, "IMEISV needs 16 digits");
-	out[0] = mobile_identity_iei;
-	out[1] = imeisv_ie_size - 2;
-	out[2] = (uint8_t)((digits[0] - '0') << 4 | 0x03U);
-	for (unsigned i = 1; i < 16; i += 2) {
-		unsigned high = i + 1 < 16 ? (unsigned)(digits[i + 1] - '0') : 0x0fU;
-		out[3 + i / 2] = (uint8_t)(high << 4 | (unsigned)(digits[i] - '0'));
+	const char *const digits = type == 1 ? imsi : imeisv;
+	const size_t n = type == 1 ? strlen(imsi) : type == 2 ? 15 : type == 3 ? 16 : 0;
+	if (!n) return out[0] = 1, out[1] = 0, 2;
+	out[0] = (uint8_t)(n / 2 + 1);
+	out[1] = (uint8_t)((digits[0] - '0') << 4 | (n % 2 ? 8U : 0U) | type);
+	for (size_t i = 1; i < n; i += 2) out[2 + i / 2] = (uint8_t)((i + 1 < n ? (unsigned)(digits[i + 1] - '0') : 15U) << 4 | (unsigned)(digits[i] - '0'));
+	return 1U + out[0];
+}
+
+/* The network's other questions and orders: our plain answer in place of the message, its length, 0: none is due. */
+static int answer_other(uint8_t *m, size_t size, const char *imsi, struct s3_lte_bearer *bearer)
+{
+	if ((m[0] & 15U) == esm_discriminator) {
+		switch (m[2]) {
+		case 0xc9: return m[2] = 0xca, 3;	/* modify the bearer: its new quality is no matter of ours */
+		case 0xc5: return m[2] = 0xc7, m[3] = 26, size > 3 ? 4 : 0;	/* a bearer beside it: insufficient resources */
+		case 0xcd:				/* deactivate it: then only a new attach brings another one */
+			if (m[0] >> 4 == bearer->ebi) bearer->flags &= (uint8_t)~S3_LTE_BEARER_TMSI;
+			return m[2] = 0xce, 3;
+		default: return 0;
+		}
 	}
-	return imeisv_ie_size;
+	switch (m[1]) {
+	case S3_LTE_EMM_IDENTITY_REQUEST: return m[1] = 0x56, (int)(2U + identity(m[2] & 7U, imsi, m + 2));
+	case 0x50:					/* GUTI Reallocation Command: the S-TMSI is its last five octets */
+		if (size < 2 + 12 || m[2] != 11) return 0;
+		memcpy(bearer->tmsi, m + 9, sizeof(bearer->tmsi));
+		return m[1] = 0x51, 2;
+	case 0x45:					/* Detach Request: only from the message service (3), or from everything */
+		bearer->flags &= (uint8_t)~((m[2] & 7U) == 3 ? S3_LTE_BEARER_TEXTS : S3_LTE_BEARER_TMSI);
+		return m[1] = 0x46, 2;
+	default: return 0;
+	}
 }
 
 static int security_mode_reject(struct s3_lte_nas_dl *msg, uint8_t cause, uint8_t *out)
@@ -203,7 +229,7 @@ static int security_mode(struct s3_lte_nas_sec *sec, const uint8_t *nas, size_t 
 			size_t n = 0;
 			plain[n++] = emm_discriminator;
 			plain[n++] = S3_LTE_EMM_SECURITY_MODE_COMPLETE;
-			if (msg->imeisv_request == 1) n += imeisv_ie(plain + n);
+			if (msg->imeisv_request == 1) plain[n] = mobile_identity_iei, n += 1U + identity(3, NULL, plain + n + 1);
 			rc = s3_lte_nas_protect(sec, 4, plain, n, out, capacity);
 		}
 	} else if (rc == 0) {
@@ -341,26 +367,33 @@ static int attach_complete(const struct s3_lte_bearer *bearer, uint8_t *out)
 	return 7;
 }
 
+void s3_lte_text_done(struct s3_lte_texts *x, bool ok, uint8_t cause)
+{
+	x->sent = false;
+	if (!ok && cause >= 38 && cause <= 47 && ++x->tries < 8) return nr_text_again(x->cp[0]);	/* a passing trouble */
+	x->tries = 0;
+	if (ok && x->size[1]) {
+		memmove(x->cp[0], x->cp[1], sizeof(x->cp) - sizeof(x->cp[0]));
+		for (unsigned i = 0; i < NR_TEXT_PARTS; i++) x->size[i] = x->size[i + 1];
+		return;
+	}
+	x->size[0] = 0;
+	x->done(x->box.arg, ok);
+}
+
 /* A plain Downlink NAS Transport: a text that came goes to its owner, a report ends ours. The reply is the CP-ACK. */
 static int text(struct s3_lte_nas_sec *sec, const uint8_t *nas, size_t size, uint8_t *reply, size_t capacity)
 {
 	struct s3_lte_texts *x = s3_lte_texts;
 	uint8_t plain[3 + 7] = {emm_discriminator, S3_LTE_EMM_UPLINK_NAS_TRANSPORT};
-	struct nr_text t;
+	struct nr_text *const t = &x->got;
+	uint8_t out[2][8];
 	if (size < 5 || nas[2] > size - 3) return -EBADMSG;
-	nr_text_read(true, nas + 3, nas[2], &t);
-	if (t.kind == NR_TEXT_NONE) return -ENOTSUP;
-	if ((t.kind == NR_TEXT_REPORT || t.kind == NR_TEXT_FAILED) && x->sent) {
-		x->sent = false;
-		x->size = 0;
-		x->done(x->arg, t.kind == NR_TEXT_REPORT);
-	}
-	if (t.kind == NR_TEXT_MESSAGE) {
-		x->report_size = (uint8_t)nr_text_answer(false, NR_TEXT_REPORT, t.ti, t.ref, 0, x->report);
-		x->in(x->arg, t.number, t.text);
-	}
-	if (nas[4] != 1) return 0;	/* only a CP-DATA is acknowledged */
-	plain[2] = (uint8_t)nr_text_answer(false, NR_TEXT_CP_ACK, t.ti, 0, 0, plain + 3);
+	const int answers = nr_text_got(&x->box, nas + 3, nas[2], t, out);
+	if ((t->kind == NR_TEXT_REPORT || t->kind == NR_TEXT_FAILED) && x->sent && (nas[4] != 1 || t->ref == x->cp[0][4])) s3_lte_text_done(x, t->kind == NR_TEXT_REPORT, t->cause);
+	if (answers == 2) x->report_size = out[1][0], memcpy(x->report, out[1] + 1, out[1][0]);
+	if (answers <= 0) return answers;
+	memcpy(plain + 2, out[0], 1U + out[0][0]);
 	return s3_lte_nas_protect(sec, 2, plain, 3U + plain[2], reply, capacity);
 }
 
@@ -396,13 +429,17 @@ int s3_lte_nas_answer_sec(const uint8_t *nas, size_t size,
 			n = nas_parse(body, body_size, msg);
 			bool esm = n == -EPROTONOSUPPORT && body_size >= 3 &&
 				   (body[0] & 0x0fU) == esm_discriminator;
+			const int other = bearer && (esm || n == 0) && body_size >= 3 ? answer_other(sec->plain, body_size, profile->imsi, bearer) : 0;
 			if (esm) {
 				msg->type = body[2]; /* ESM message type. */
 				n = -ENOTSUP;
 			}
 			msg->security = security;
 			msg->integrity = integrity;
-			if (esm && msg->type == S3_LTE_ESM_INFORMATION_REQUEST) {
+			if (other > 0) {
+				n = s3_lte_nas_protect(sec, 2, sec->plain, (size_t)other, reply, capacity);
+				if (n > 0 && auth) *auth = S3_LTE_NAS_OTHER;
+			} else if (esm && msg->type == S3_LTE_ESM_INFORMATION_REQUEST) {
 				/* Same PTI, bearer 0, ciphered like the request; built in sec->plain. */
 				n = esm_information_response(body[1], sec->plain);
 				n = s3_lte_nas_protect(sec, 2, sec->plain, (size_t)n, reply, capacity);
@@ -428,6 +465,12 @@ int s3_lte_nas_answer_sec(const uint8_t *nas, size_t size,
 	if (msg->type == S3_LTE_EMM_ATTACH_REJECT && !deciphered) {
 		msg->cause = size >= 3 ? nas[2] : 0;
 		return 0;
+	}
+
+	if (msg->type == S3_LTE_EMM_IDENTITY_REQUEST && !deciphered && msg->security == 0 && (nas[2] & 7U) == 1 && capacity >= 2 + 9) {
+		reply[0] = emm_discriminator, reply[1] = 0x56;	/* without security only the IMSI (TS 24.301 4.4.4.2) */
+		if (auth) *auth = S3_LTE_NAS_OTHER;
+		return (int)(2U + identity(1, profile->imsi, reply + 2));
 	}
 
 	if (msg->type == S3_LTE_EMM_SECURITY_MODE_COMMAND) {
@@ -476,6 +519,7 @@ static uint8_t reply_kind(uint8_t auth)
 	case S3_LTE_NAS_ESM_INFO_RESPONSE: return S3_LTE_REPLY_ESM_INFO_RESPONSE;
 	case S3_LTE_NAS_ATTACH_COMPLETE: return S3_LTE_REPLY_ATTACH_COMPLETE;
 	case S3_LTE_NAS_TEXT: return S3_LTE_REPLY_TEXT;
+	case S3_LTE_NAS_OTHER: return S3_LTE_REPLY_OTHER;
 	default: return S3_LTE_REPLY_NONE;
 	}
 }
@@ -648,6 +692,7 @@ static int rrc_reconfiguration(struct s3_lte_srb1_session *s,
 				d->n += d->n < UINT8_MAX;
 				if (rrcd.ded.aperiodic) d->aperiodic = rrcd.ded.aperiodic;
 				if (rrcd.ded.beta) d->beta = rrcd.ded.beta;
+				if (rrcd.ded.tm) d->tm = rrcd.ded.tm;
 				if (rrcd.ded.sr) {
 					d->sr = 1;
 					d->sr_resource = rrcd.ded.sr_resource;

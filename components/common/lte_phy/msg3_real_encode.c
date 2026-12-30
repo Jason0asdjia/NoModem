@@ -62,15 +62,20 @@ static uint8_t tcod_encode_adapted(uint8_t* input, uint8_t* output, uint32_t lon
   return 0;
 }
 
-/* n_PN(n_s): eight Gold sequence bits per slot (36.211 5.5.2.1.1). */
-static uint32_t pusch_n_prs(uint32_t n_id_cell, uint32_t delta_ss, uint32_t n_s)
+/* Eight bits of a Gold sequence (36.211 7.2). */
+static uint32_t gold_bits(uint32_t seed, uint32_t skip)
 {
-  uint32_t seed = ((n_id_cell / 30U) << 5) + ((n_id_cell % 30U) + delta_ss) % 30U;
   srsran_sequence_state_t sequence;
   srsran_sequence_state_init(&sequence, seed);
-  srsran_sequence_state_advance(&sequence, 8U * 7U * n_s);
+  srsran_sequence_state_advance(&sequence, skip);
   return (sequence.x1 ^ sequence.x2) & 0xffU;
 }
+
+/* The cell's settings for the pilots: group and sequence hopping, delta_ss, n_DMRS^(1). */
+static struct {
+  bool group_hopping, sequence_hopping;
+  uint8_t delta_ss, n_dmrs1;
+} pilots;
 
 /* Too big for a stack frame and must live from the encode to the renders: one heap block (lte_phy_mem_init). */
 static msg3_stream_state_t *g_msg3_state;
@@ -94,8 +99,16 @@ struct pusch_dmrs_cache {
 };
 static struct pusch_dmrs_cache dmrs_live;
 
-/* n_cs = (n_DMRS^(1) + n_DMRS^(2) + n_PN(n_s)) mod 12 per slot (36.211 5.5.2.1.1), n_DMRS^(1) = 0, delta_ss = 0;
- * n_dmrs is the DCI field. */
+void esp_sdr_pusch_set_cell(const struct esp_sdr_sib2_rach *cell)
+{
+  static const uint8_t n_dmrs1[8] = {0, 2, 3, 4, 6, 8, 9, 10}; /* 36.211 table 5.5.2.1.1-2 */
+  pilots.group_hopping = cell->group_hopping;
+  pilots.sequence_hopping = cell->sequence_hopping;
+  pilots.delta_ss = cell->pusch_group;
+  pilots.n_dmrs1 = n_dmrs1[cell->pusch_shift & 7U];
+  dmrs_live.base_nkey = dmrs_live.prs_nkey = dmrs_live.last_nkey = 0;
+}
+
 static srsran_crc_t *crc24a_live; /* the live encode's CRC table, built once */
 
 int lte_phy_mem_init(void)
@@ -134,20 +147,23 @@ static int pusch_fill_dmrs(struct pusch_dmrs_cache *c, cplxf (*dst)[96], struct 
   rec->pci = (uint16_t)pci;
   rec->n_dmrs = (uint8_t)n_dmrs;
   if (key == ~c->last_nkey) return 0;
-  /* No group or sequence hopping: both slots use the same base sequence with different cyclic shifts. */
-  uint32_t group = pci % 30U;
-  uint32_t base_key = (group << 8) | l_crbs;
-  if (base_key != ~c->base_nkey) {
-    if (srsran_zc_sequence_generate_lte(group, 0U, 0.0f, l_crbs, c->base)) return -EINVAL;
-    c->base_nkey = ~base_key;
-  }
+  /* n_cs = (n_DMRS^(1) + n_DMRS^(2) + n_PN(n_s)) mod 12 per slot (36.211 5.5.2.1.1); n_dmrs is the DCI field. */
+  const uint32_t f_ss = (pci + pilots.delta_ss) % 30U, seed = ((pci / 30U) << 5) + f_ss;
   uint32_t prs_key = (pci << 8) | first_slot;
   if (prs_key != ~c->prs_nkey) {
-    for (uint32_t i = 0; i < 2U; i++) c->n_prs[i] = (uint8_t)(pusch_n_prs(pci, 0U, first_slot + i) % 12U);
+    for (uint32_t i = 0; i < 2U; i++) c->n_prs[i] = (uint8_t)(gold_bits(seed, 8U * 7U * (first_slot + i)) % 12U);
     c->prs_nkey = ~prs_key;
   }
   for (uint32_t i = 0; i < 2U; i++) {
-    uint32_t n_cs = (pusch_n_dmrs2[n_dmrs] + c->n_prs[i]) % 12U;
+    /* The base sequence u, v of the slot (5.5.1.3, 5.5.1.4); without hopping both have the same. */
+    const uint32_t group = (f_ss + (pilots.group_hopping ? gold_bits(pci / 30U, 8U * (first_slot + i)) : 0U)) % 30U;
+    const uint32_t v = pilots.sequence_hopping && !pilots.group_hopping && l_crbs >= 6U ? gold_bits(seed, first_slot + i) & 1U : 0U;
+    const uint32_t base_key = v << 16 | group << 8 | l_crbs;
+    if (base_key != ~c->base_nkey) {
+      if (srsran_zc_sequence_generate_lte(group, v, 0.0f, l_crbs, c->base)) return -EINVAL;
+      c->base_nkey = ~base_key;
+    }
+    uint32_t n_cs = (pilots.n_dmrs1 + pusch_n_dmrs2[n_dmrs] + c->n_prs[i]) % 12U;
     unsigned phase = 0;
     for (unsigned tone = 0; tone < l_crbs * SRSRAN_NRE; tone++) {
       dst[i][tone] = c->base[tone] * twiddle[phase];
@@ -175,21 +191,21 @@ static bool pusch_cqi_valid(const struct esp_sdr_pusch_allocation *grant)
           grant->ri_bit <= 1U && grant->beta_ri_index < sizeof(beta_ri_eighths));
 }
 
-/* 36.212 5.2.2.6 Q'_CQI (L = 0 for O <= 11, N_symb = 12); betas are multiples of 1/8, so integer math matches
+/* 36.212 5.2.2.6 Q'_CQI (L = 0 for O <= 11; N symbols: 12, or 11 in a block that is cut); betas are multiples of 1/8, so integer math matches
  * srsRAN's float ceil. K: the single code block's size with CRC and filler. */
-static uint32_t pusch_cqi_q_prime(uint32_t O, uint32_t beta_index, uint32_t M, uint32_t K,
+static uint32_t pusch_cqi_q_prime(uint32_t N, uint32_t O, uint32_t beta_index, uint32_t M, uint32_t K,
                                   uint32_t q_prime_ri)
 {
-  uint64_t num = (uint64_t)O * M * 12U * beta_cqi_eighths[beta_index];
+  uint64_t num = (uint64_t)O * M * N * beta_cqi_eighths[beta_index];
   uint64_t den = 8ULL * K;
   uint32_t q_prime = (uint32_t)((num + den - 1U) / den);
-  return MIN(q_prime, 12U * M - q_prime_ri);
+  return MIN(q_prime, N * M - q_prime_ri);
 }
 
 /* 36.212 5.2.2.6 Q'_ACK for O = 1, beta = 127/8 (36.213 table 8.6.3-1, index 9). */
-static uint32_t pusch_ack_q_prime(uint32_t M, uint32_t K)
+static uint32_t pusch_ack_q_prime(uint32_t N, uint32_t M, uint32_t K)
 {
-  uint32_t q_prime = (M * 12U * 127U + 8U * K - 1U) / (8U * K);
+  uint32_t q_prime = (M * N * 127U + 8U * K - 1U) / (8U * K);
   return MIN(q_prime, 4U * M);
 }
 
@@ -266,7 +282,7 @@ static int ulsch_build_interleaved(uint8_t *dst, int tbs, uint32_t M, uint32_t Q
                                    const uint8_t *mac_pdu, const uint8_t *request,
                                    const struct esp_sdr_pusch_allocation *uci)
 {
-  const uint32_t e_bits = 12U * M * Qm;
+  const uint32_t N = uci && uci->cut ? 11U : 12U, e_bits = N * M * Qm;
   srsran_cbsegm_t cbs = {0};
   if (tbs != 0 && (srsran_cbsegm(&cbs, (uint32_t)tbs) != 0 || cbs.C != 1U)) return -EINVAL;
 
@@ -275,11 +291,11 @@ static int ulsch_build_interleaved(uint8_t *dst, int tbs, uint32_t M, uint32_t Q
   if (uci && uci->cqi_len) {
     const uint32_t O = uci->cqi_len + (uci->cqi_len > 11U ? 8U : 0U);
     if (uci->ri_len) { /* UCI only: beta_RI / beta_CQI over O + L */
-      const uint64_t num = 12ULL * M * beta_ri_eighths[uci->beta_ri_index];
+      const uint64_t num = (uint64_t)N * M * beta_ri_eighths[uci->beta_ri_index];
       const uint64_t den = tbs ? 8ULL * long_cb : (uint64_t)beta_cqi_eighths[uci->beta_cqi_index] * O;
       q_ri = MIN((uint32_t)((num + den - 1U) / den), 4U * M);
     }
-    q_cqi = Qm * (tbs ? pusch_cqi_q_prime(O, uci->beta_cqi_index, M, long_cb, q_ri) : 12U * M - q_ri);
+    q_cqi = Qm * (tbs ? pusch_cqi_q_prime(N, O, uci->beta_cqi_index, M, long_cb, q_ri) : N * M - q_ri);
     if (tbs != 0 && q_cqi + Qm * q_ri >= e_bits) return -EINVAL; /* No room left for the transport block. */
   }
   const uint32_t coded_len = 3U * long_cb + 12U;
@@ -326,7 +342,7 @@ interleave:
   /* 36.212 5.2.2.8 channel interleaver: groups fill 12 columns row by row, skipping the RI's (rows M-1-k/4 of
    * columns 1, 10, 7, 4), and are read column by column; HARQ-ACK then punctures the last rows. */
   for (uint32_t j = 0, g = 0; j < M; j++) {
-    for (uint32_t i = 0; i < 12U; i++) {
+    for (uint32_t i = 0; i < N; i++) {
       const uint32_t slot = i == 1U ? 0U : i == 10U ? 1U : i == 7U ? 2U : i == 4U ? 3U : 4U;
       if (slot < 4U && 4U * (M - 1U - j) + slot < q_ri) continue;
       memcpy(dst + (i * M + j) * Qm, bufA + g++ * Qm, Qm);
@@ -335,7 +351,7 @@ interleave:
   pusch_ack_place(dst, M, Qm, q_ri, false, ri_columns, uci ? uci->ri_bit : 0U);
   ret = (int)(q_ri << 16);
   if (uci && uci->ack_len) {
-    ret += (int)pusch_ack_q_prime(M, long_cb);
+    ret += (int)pusch_ack_q_prime(N, M, long_cb);
     pusch_ack_place(dst, M, Qm, (uint32_t)ret & 0xffffU, false, ack_columns, !uci->nack);
   }
 
@@ -429,14 +445,14 @@ static int pusch_encode_to(const struct esp_sdr_pusch_allocation *grant,
   /* No uplink 64QAM in category 1: Qm' = min(4, Qm), the TBS still from the MCS (36.213 8.6.1). */
   uint32_t Qm = mcs > 10U && mcs <= 28U ? 4U : 2U;
   uint32_t M = l_crbs * SRSRAN_NRE;
-  uint32_t n_re = M * 12U;
+  uint32_t n_re = M * (grant->cut ? 11U : 12U);
   uint32_t e_bits = n_re * Qm;
   uint8_t *scrambled = pusch_arena_alloc(e_bits);
   if (!scrambled) return -ENOMEM;
 
   const uint8_t *interleaved = scrambled;
   int index = rach_bit_cache_index(l_crbs, mcs);
-  if (!mac_pdu && !grant->tbs_bytes && !grant->cqi_len && !grant->ack_len && index >= 0 &&
+  if (!mac_pdu && !grant->tbs_bytes && !grant->cqi_len && !grant->ack_len && !grant->cut && index >= 0 &&
       rach_cache_matches(request)) {
     interleaved = rach_bits[rv][index];
   }
@@ -467,8 +483,9 @@ static int pusch_encode_to(const struct esp_sdr_pusch_allocation *grant,
       symbols[i] = (b[0] ? -level[b[2]] : level[b[2]]) + (b[1] ? -level[b[3]] : level[b[3]]) * I;
     }
   }
-  for (int sym = 0; sym < 12; sym++) {
-    if (ul_precode((const float *)(symbols + (uint32_t)sym * M), (float *)(st->precoded + (uint32_t)sym * M), (int)M) != 0) {
+  memset(st->precoded + n_re, 0, (12U * M - n_re) * sizeof(cplxf));
+  for (uint32_t sym = 0; sym < n_re / M; sym++) {
+    if (ul_precode((const float *)(symbols + sym * M), (float *)(st->precoded + sym * M), (int)M) != 0) {
       return -EINVAL;
     }
   }

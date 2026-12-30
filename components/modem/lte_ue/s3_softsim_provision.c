@@ -18,12 +18,17 @@ static SDR_RTC_NOINIT struct {
 	struct s3_softsim_sequence sequence;
 } sqn_state;
 
+static uint32_t fnv(const void *data, size_t size)
+{
+	const uint8_t *bytes = data;
+	uint32_t hash = 2166136261U;
+	for (size_t i = 0; i < size; i++) hash = (hash ^ bytes[i]) * 16777619U;
+	return hash;
+}
+
 static uint32_t sqn_check(void)
 {
-	const uint8_t *bytes = (const uint8_t *)&sqn_state.sequence;
-	uint32_t hash = 2166136261U;
-	for (size_t i = 0; i < sizeof(sqn_state.sequence); i++) hash = (hash ^ bytes[i]) * 16777619U;
-	return hash;
+	return fnv(&sqn_state.sequence, sizeof(sqn_state.sequence));
 }
 
 static void sqn_reset(void)
@@ -55,6 +60,30 @@ static struct s3_lte_srb1_session *session(void)
 	return s;
 }
 
+/* A copy of the card, there only while the library runs: after a crash the phone comes back by itself (s3_softsim_recall). */
+static SDR_RTC_NOINIT struct {
+	uint32_t check;
+	struct s3_softsim_profile profile;
+} kept;
+static bool recalled;	/* the session is from before the crash: the next hold goes on with it */
+
+void s3_softsim_keep(bool on)
+{
+	ss_memzero(&kept, sizeof(kept));
+	if (!on) return;
+	kept.profile = loaded_profile;
+	kept.check = fnv(&kept.profile, sizeof(kept.profile));
+}
+
+bool s3_softsim_recall(bool crashed)
+{
+	recalled = crashed && kept.profile.imsi[0] && kept.check == fnv(&kept.profile, sizeof(kept.profile));
+	if (recalled) loaded_profile = kept.profile;
+	else session_state.magic = 0, (void)session(), sqn_reset();
+	s3_softsim_keep(false);
+	return recalled;
+}
+
 static struct s3_lte_nas_sec *nas_sec(void)
 {
 	return &session()->nas;
@@ -74,49 +103,69 @@ static bool hold_started, hold_told;
  * idle: tries without a bearer, and links that took a packet and gave no sign of it, in a row. */
 static uint8_t hold_ip[LTE_UE_HOLD_MTU], hold_idle;
 static size_t hold_size;
-static bool hold_again, hold_back;
-/* The last packet's time, up or down. A link that ended so soon after it was in use: back at once (now), so that the next packet
- * need not wait and what the network has for us arrives: nothing here listens to its paging. */
-static uint64_t hold_at;
-static bool hold_now, hold_asked;	/* asked: nothing has come down since our last packet */
-enum { hold_idle_max = 6 /* then a new attach */, hold_answer_s = 5 };
+static bool hold_again, hold_back, hold_paged;	/* paged: the network called */
+static uint64_t hold_at;		/* the last packet's time, up or down */
+static bool hold_asked;			/* nothing has come down since our last packet */
+static bool hold_new;			/* the packet that goes again never went */
+static unsigned hold_silent;		/* packets in a row, each one through or taken again, without a single piece of an answer; since when */
+static uint64_t hold_silent_at;
+enum { hold_silent_min = 3 };
+/* So many tries, and so many seconds: then a new attach. Tries that nobody hears are short, and an attach would not be heard either. */
+enum { hold_idle_max = 6, hold_idle_s = 15, hold_answer_s = 5 };
+static uint64_t hold_failed;	/* when the first of them failed */
 static const struct lte_ue_hold *hold_hooks;
+
+/* The network knows us: a Service Request can bring the bearer back. */
+static bool can_come_back(void)
+{
+	return (session()->bearer.flags & S3_LTE_BEARER_TMSI) && nas_sec()->state == S3_LTE_NAS_SEC_ACTIVE;
+}
 
 void s3_softsim_hold_set(const struct lte_ue_hold *hold)
 {
 	hold_hooks = hold;
-	hold_back = false;
+	hold_back = recalled && can_come_back();
+	recalled = hold_told = hold_asked = hold_paged = false;
+	hold_silent = 0;
 	hold_idle = 0;
 }
 
+static unsigned seconds_since(uint64_t cycles)
+{
+	return (unsigned)((sdr_cycles64() - cycles) / (1000000U * SDR_CYCLES_PER_US));
+}
+
 /* Text messages: the owner's task fills texts.cp while size is 0, the radio task does the rest. */
-static struct s3_lte_texts texts;
-static uint64_t text_at;	/* When ours went, in cycles */
+static struct s3_lte_texts *texts;	/* from the first time they are asked for */
+static uint64_t text_at;	/* When ours went, or may go again, in cycles */
 static bool text_silent;	/* No word came back about it: the link is given up */
-enum { text_wait_s = 30 };	/* ... and then its report must be here */
+static uint64_t mac_at;		/* The last block from the cell */
+enum { text_wait_s = 40 /* TR1M (24.011 10): then its report must be here */, text_again_s = 3, text_room_s = 10, text_later = 41 /* as a temporary failure */ };
 
 static bool text_waits(void)
 {
-	return s3_lte_texts && (session()->bearer.flags & S3_LTE_BEARER_TEXTS) && __atomic_load_n(&texts.size, __ATOMIC_ACQUIRE);
+	return s3_lte_texts && (session()->bearer.flags & S3_LTE_BEARER_TEXTS) && __atomic_load_n(&texts->size[0], __ATOMIC_ACQUIRE);
 }
 
-static void text_failed(void)
-{
-	texts.sent = false;
-	texts.size = 0;
-	texts.done(texts.arg, false);
-}
+/* A cell that still has us sends something every second (timing commands), our own every ten (a probe): after a longer silence it has let us
+ * go, and a new connection or its pages are the way to hear it again. (The 20 MHz phone asks the cell itself.) */
+#if CONFIG_LTE_CELL_20MHZ
+enum { link_silent_s = 3600 };
+#else
+enum { link_silent_s = 12 };
+#endif
 
 bool s3_softsim_hold_keep(void)
 {
 	const struct lte_ue_hold *h = hold_hooks;
-	return !text_silent && (!h->keep || h->keep(h->arg));
+	return !text_silent && (!hold_started || seconds_since(mac_at) < link_silent_s) && (!h->keep || h->keep(h->arg));
 }
 
 /* The next packet from the hold's source behind the PDCP header: its size, 0 none. */
 static size_t hold_take(uint8_t *slot)
 {
 	const struct lte_ue_hold *h = hold_hooks;
+	const bool fresh = !hold_again || hold_new;
 	if (!hold_again) {
 		const size_t n = h->next_ul(h->arg, hold_ip, sizeof(hold_ip));
 		if (!n) return 0;
@@ -124,36 +173,47 @@ static size_t hold_take(uint8_t *slot)
 	}
 	hold_again = false;
 	hold_at = sdr_cycles64();
+	hold_new = false;
+	if (fresh && !hold_asked) hold_silent = 0;
+	if (fresh && !hold_silent++) hold_silent_at = hold_at;
 	hold_asked = true;
 	memcpy(slot + S3_LTE_PDCP_DRB_HEADER, hold_ip, hold_size);
 	return hold_size;
 }
 
+unsigned s3_softsim_hold_silent(void) { return hold_asked && hold_silent >= hold_silent_min ? seconds_since(hold_silent_at) : 0; }
+
 bool s3_softsim_hold_on(void)
 {
 	const struct lte_ue_hold *h = hold_hooks;
 	const struct s3_lte_srb1_tx *tx = &up_state.tx;
-	const bool open = tx->submitted < tx->length || up_state.acked_sn != tx->next_sequence || up_state.rx.seg_so || up_state.rx.sdu_open;
+	/* Something is half through; a packet not confirmed whose answer is here is not. */
+	const bool open = tx->submitted < tx->length || (hold_asked && up_state.acked_sn != tx->next_sequence) || up_state.rx.seg_so || up_state.rx.sdu_open;
 	if (hold_started && (!open || up_state.rx.pdus || up_state.status_pdus)) hold_idle = 0;
-	else hold_idle += lte_ue_get()->facts.access_ret != -ECONNREFUSED;	/* told to wait: that is no failure */
-	const uint64_t ago = (sdr_cycles64() - hold_at) / (1000000U * SDR_CYCLES_PER_US);
+	else if (lte_ue_get()->facts.access_ret != -ECONNREFUSED && !hold_idle++) hold_failed = sdr_cycles64();	/* told to wait: that is no failure */
+	const uint64_t ago = seconds_since(hold_at);
+	const bool tired = hold_idle >= hold_idle_max && (!hold_told || seconds_since(hold_failed) >= hold_idle_s);
+	hold_idle = MIN(hold_idle, hold_idle_max);
 	/* The last packet goes again: not confirmed, its answer half here, or none yet: a cell that lets go confirms and drops it. */
 	hold_again |= hold_started && hold_size && (open || (hold_asked && ago < hold_answer_s));
-	if (hold_started) hold_now = ago < CONFIG_LTE_UE_STAY_S;
-	if (hold_idle >= hold_idle_max && !hold_again) hold_idle = 0, hold_now = false;	/* nothing waits for it: later */
-	hold_back = hold_told && (session()->bearer.flags & S3_LTE_BEARER_TMSI) && nas_sec()->state == S3_LTE_NAS_SEC_ACTIVE &&
-		    hold_idle < hold_idle_max;
+	if (hold_started || tired) hold_paged = false;	/* else the network's call is still to be answered */
+	if (tired && !hold_again) hold_idle = 0;	/* nothing waits for it: later */
+	hold_back = (hold_told || hold_back) && can_come_back() && !(tired && (hold_again || !hold_told));
 	ss_memzero(&up_state, sizeof(up_state));
 	hold_started = text_silent = false;
-	if (texts.sent) text_failed();	/* its report was this link's */
-	while (hold_back && !hold_again && !hold_now && !text_waits() && s3_softsim_hold_keep()) {
+	if (texts && texts->sent) s3_lte_text_done(texts, false, text_later);	/* its report was this link's: once more on the next one */
+	while (hold_back && hold_told && !hold_again && !hold_paged && !text_waits() && s3_softsim_hold_keep()) {
 		hold_size = h->next_ul(h->arg, hold_ip, sizeof(hold_ip));
-		hold_again = hold_size != 0;
+		hold_again = hold_new = hold_size != 0;
 		if (hold_again) break;
+		const unsigned id = (unsigned)(strtoull(loaded_profile.imsi, NULL, 10) % 1024U);
 #if CONFIG_LTE_CELL_20MHZ
-		ue20_rest();
+		hold_paged = ue20_rest(id, session()->bearer.tmsi);
+#else
+		hold_paged = phy10_rest(lte_ue_get(), id, session()->bearer.tmsi);
 #endif
-		sdr_sleep_ms(20);
+		if (hold_paged) lte_print(lte_ue_get(), "lte: the network calls");
+		else sdr_sleep_ms(20);
 	}
 	return hold_back && s3_softsim_hold_keep();
 }
@@ -170,6 +230,7 @@ int s3_softsim_hold_first(const uint8_t **pdu)
 		up->tried = 1;
 		if (rc < 0) return rc;
 		hold_started = true;
+		mac_at = sdr_cycles64();
 		up->held = true;	/* hold mode: the DL watch past the first reply, the open-SDU NACK */
 		if (!hold_told) h->up(h->arg, up->ue_ip, up->dns_ip);
 		hold_told = true;
@@ -192,21 +253,29 @@ int s3_softsim_hold_next(unsigned k)
 				 slot + S3_LTE_PDCP_DRB_HEADER, n, k);
 }
 
-void s3_softsim_texts(void (*in)(void *arg, const char *from, const char *text), void (*done)(void *arg, bool ok), void *arg)
+void s3_softsim_texts(bool (*in)(void *arg, const char *from, const char *text), void (*done)(void *arg, bool ok), void *arg)
 {
-	texts.in = in;
-	texts.done = done;
-	texts.arg = arg;
-	s3_lte_texts = in ? &texts : NULL;
+	if (in && !texts) texts = calloc(1, sizeof(*texts));
+	s3_lte_texts = in ? texts : NULL;
+	if (!s3_lte_texts) return;
+	texts->box.in = in;
+	texts->done = done;
+	texts->box.arg = arg;
 }
 
 int s3_softsim_text_put(const char *number, const char *text)
 {
 	if (!s3_lte_texts) return -ENOTSUP;
-	if (texts.size) return -EBUSY;
-	const size_t n = nr_text_write(false, 0, ++texts.ref, "0", number, text, texts.cp, sizeof(texts.cp));
-	__atomic_store_n(&texts.size, (uint8_t)n, __ATOMIC_RELEASE);
-	return n ? 0 : -EINVAL;
+	if (texts->size[0]) return -EBUSY;
+	const char *const center = loaded_profile.center[0] ? loaded_profile.center : "0";
+	uint8_t n[NR_TEXT_PARTS];
+	const uint8_t ref = texts->ref + 1U;
+	if (nr_text_part(false, 0, ref, center, number, text, NR_TEXT_PARTS, texts->cp[0], sizeof(texts->cp[0]))) return -EINVAL;	/* a part too many */
+	for (unsigned i = 0; i < NR_TEXT_PARTS; i++) n[i] = (uint8_t)nr_text_part(false, 0, (uint8_t)(ref + i), center, number, text, i, texts->cp[i], sizeof(texts->cp[i]));
+	texts->ref += NR_TEXT_PARTS;
+	for (unsigned i = NR_TEXT_PARTS; i-- > 1;) texts->size[i] = n[i];
+	__atomic_store_n(&texts->size[0], n[0], __ATOMIC_RELEASE);	/* the last: from here on the radio task has it */
+	return n[0] ? 0 : -EINVAL;
 }
 
 bool s3_softsim_texts_on(void)
@@ -214,25 +283,35 @@ bool s3_softsim_texts_on(void)
 	return s3_lte_texts && hold_started && (session()->bearer.flags & S3_LTE_BEARER_TEXTS);
 }
 
+/* One was refused for want of room: the network keeps it until it hears that there is some. */
+static bool room_due(void)
+{
+	return texts->box.full && !texts->sent && (session()->bearer.flags & S3_LTE_BEARER_TEXTS) && seconds_since(text_at) >= text_room_s;
+}
+
 bool s3_softsim_text_due(void)
 {
-	if (!hold_started || !text_waits()) return false;
-	if (texts.sent && sdr_cycles64() - text_at > text_wait_s * 1000000ULL * cycles_per_us) text_failed(), text_silent = true;
-	return texts.size && !texts.sent;
+	if (!hold_started || !s3_lte_texts) return false;
+	if (texts->size[0] && !texts->sent && !(session()->bearer.flags & S3_LTE_BEARER_TEXTS)) s3_lte_text_done(texts, false, 0);	/* the network has no texts for us */
+	if (texts->sent && seconds_since(text_at) >= text_wait_s) s3_lte_text_done(texts, false, text_later), text_silent = true;
+	return room_due() || (text_waits() && !texts->sent && (!texts->tries || seconds_since(text_at) >= text_again_s));
 }
 
 int s3_softsim_text(uint8_t *out, size_t capacity)
 {
 	if (!s3_softsim_text_due()) return 0;
-	texts.sent = true;
+	uint8_t srb, cp[5];	/* srb 1: session()'s srb2_tx */
+	const bool room = room_due();
 	text_at = sdr_cycles64();
-	uint8_t srb;	/* 1: session()'s srb2_tx */
-	return s3_lte_srb1_text(session(), texts.cp, texts.size, &srb, out, capacity);
+	texts->sent = !room;
+	if (room) return texts->box.full = false, s3_lte_srb1_text(session(), cp, nr_text_room(0, 0, cp), &srb, out, capacity);
+	return s3_lte_srb1_text(session(), texts->cp[0], texts->size[0], &srb, out, capacity);
 }
 
 int s3_softsim_udp_rx_mac(const uint8_t *mac, size_t size, unsigned delta)
 {
 	const uint16_t was = up_state.rx.pdus;
+	mac_at = sdr_cycles64();
 	const int rc = s3_lte_up_rx_mac(&up_state, &session()->as, mac, size, delta);
 	if (up_state.rx.pdus != was) hold_at = sdr_cycles64(), hold_asked = false;
 	return rc;
@@ -312,7 +391,7 @@ void s3_softsim_msg3(uint8_t ccch[ESP_SDR_MSG3_CCCH_BYTES])
 	esp_sdr_msg3_request(ccch, hold_back ? session()->bearer.tmsi : id);
 	if (!hold_back) return;
 	ccch[0] &= (uint8_t)~0x10U;	/* ue-Identity: s-TMSI, as long as the random value */
-	ccch[5] = (ccch[5] & 0xf0U) | 4U << 1;	/* establishmentCause: mo-Data */
+	ccch[5] = (ccch[5] & 0xf0U) | (hold_paged ? 2U : 4U) << 1;	/* establishmentCause: mt-Access, mo-Data */
 }
 
 bool s3_softsim_back(void) { return hold_back; }
@@ -334,16 +413,6 @@ int s3_softsim_prepare_attach(uint8_t transaction, uint8_t *out, size_t capacity
 		.pdn_pco = true, .texts = s3_lte_texts != NULL,
 	};
 	return s3_lte_attach_srb1(&request, out, capacity);
-}
-
-int s3_softsim_install(const char *hex, size_t len)
-{
-	struct s3_softsim_profile candidate;
-	int rc = len > S3_SOFTSIM_HEX_MAX ? -EINVAL : s3_softsim_decode(hex, len, &candidate);
-
-	if (rc == 0) s3_softsim_set(&candidate);
-	s3_softsim_profile_clear(&candidate);
-	return rc;
 }
 
 void s3_softsim_set(const struct s3_softsim_profile *profile)

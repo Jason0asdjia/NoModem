@@ -10,7 +10,7 @@ if(CONFIG_LTE_PHY_ANY_CELL)
 endif()
 idf_component_register(SRCS ${rx_srcs} "lte20_pie.S" ${tx_srcs}
                        INCLUDE_DIRS "include"
-                       PRIV_INCLUDE_DIRS "." "../../common/lte_phy" "../lte_ue" "../lte_ue/include" "../phy10" "../../common/lte_sec/include"
+                       PRIV_INCLUDE_DIRS "." "../../common/lte_phy" "../lte_ue" "../lte_ue/include" "../phy10" "../../common/lte_sec/include" "../../common/sms/include"
                        REQUIRES ${requires})
 target_compile_options(${COMPONENT_LIB} PRIVATE -fno-strict-aliasing)
 # The hot paths at -O2 (the image builds at -Os).

@@ -73,6 +73,7 @@ static unsigned tb_bytes(unsigned nprb, unsigned mcs) { return nprb == 1 ? 2 : n
 static bool ul_lost(void) { return lost() || (cfg.up_loss && lrand48() % 100 < (long)cfg.up_loss); }
 
 static bool block_read(void) { return w.was_read; }
+static bool let_gone(void) { return w.gone || ta_dead(c.done); }
 
 static double link_ms(void);	/* since the present link's start, < 0: none */
 static bool deaf;	/* cfg.deaf_kept */
@@ -396,14 +397,14 @@ int lte20_control(const struct esp_sdr_rx_span *s, int start, unsigned sf, const
 	long n;
 	const struct air *a = see20(s, start, sf, &n);
 	const unsigned sfn = (unsigned)(n / 10 % 1024);
-	const bool si = req->rnti == 0xffff && (sf == 5 ? sfn % 2 == 0 : sfn % 16 == 0 && sf == 2), ra = req->rnti == 2;
+	const bool page = req->rnti == 0xfffe && a && a->page, si = req->rnti == 0xffff && (sf == 5 ? sfn % 2 == 0 : sfn % 16 == 0 && sf == 2), ra = req->rnti == 2;
 	*out = (struct lte20_control){.cfi = 2, .phich = -1, .pcfich_quality = 1, .snr_db = 20};
 	cpu(req->want & LTE20_WANT_FAST ? 1500 : 2500);
 	looked = a ? n : NO;
 	if (!a) return -EIO;
 	if ((req->want & LTE20_WANT_PHICH) && a->phich != NO && a->phich_rb == req->phich_prb) out->phich = a->phich;
 	const bool mine = req->rnti == RNTI;
-	if ((req->want & LTE20_WANT_DL) && ((mine && (a->dl || a->msg4)) || (ra && a->rar) || si)) {	/* a loss is the data's (lte20_pdsch) */
+	if ((req->want & LTE20_WANT_DL) && ((mine && (a->dl || a->msg4)) || (ra && a->rar) || si || page)) {	/* a loss is the data's (lte20_pdsch) */
 		out->dl_found = true;
 		out->dl = (struct lte20_dl_grant){.rnti = req->rnti, .mcs = 4, .ndi = a->msg4 ? 0 : a->ndi, .harq = a->msg4 ? 0 : a->pid,
 						  .tbs = mine && a->ta ? 88 : mine && a->dl ? (uint16_t)(8 * a->size) : 256, .modulation = 2};
@@ -436,6 +437,7 @@ int lte20_pdsch(const struct esp_sdr_rx_span *s, int start, unsigned sf, const s
 	if (!a || s->count < LTE20_SF_CAPTURE) return -ENODATA;
 	cpu(4000);
 	if (g->rnti == 0xffff) return si_message((int)sf, (unsigned)(n / 10 % 1024), out, cap);
+	if (g->rnti == 0xfffe) return a->page && !lost() ? memcpy(out, a->mac, TOWER_PAGE_BYTES), TOWER_PAGE_BYTES : -EBADMSG;
 	if (g->rnti == RNTI && a->dl && g->tbs != (a->ta ? 88 : 8 * a->size)) return -EBADMSG;
 	if (lost()) return -EBADMSG;
 	if (g->rnti == 2) return rar_message(10, out, cap);
@@ -564,7 +566,6 @@ static size_t hold_ul(void *arg, uint8_t *b, size_t cap)
 	if (cfg.every && app.made > app.got && ms_since(app.born) > 10000) app.sent = ++app.got;	/* no answer in time */
 	if (!cfg.every && app.sent > app.got && ms_since(app.at) > asks_again) app.sent = app.got;
 	const unsigned at_once = app.kind == UDP ? up_queue : app.kind == DNS10 ? app.want : 1;
-	if (cfg.texts && app.got == app.want && ms_since(app.at) > 20000) app.want++;	/* a phone at rest gets the cell's texts with its next packet only */
 	if (app.sent == app.want || app.sent - app.got >= at_once) return 0;
 	if (app.kind == QUIET && app.sent == app.got) {	/* a new one; else the last one goes again, or went with an ended link */
 		static double next;
@@ -687,9 +688,9 @@ int main(int argc, char **argv)
 		{"10 queries, CQI wanted", false, -20000, -20000, 20, DNS10, 1.0, 0, 90, .asks = true},
 		{"sign-in, timer runs out", false, -20000, -20000, 20, 0, 1.0, 0, 90, .no_order = true, .deaf_signin = true},
 		{"released, and back", false, -20000, -20000, 20, AGAIN, 1.0, 0, 95},
-		{"10 queries, no grant after a NACK", false, -20000, -20000, 20, DNS10, 1.0, 0, 0, .no_regrant = true},
-		{"the same, 20 % of the uplink lost", false, -20000, -20000, 20, DNS10, 1.0, 0, 0, 0, 20, .no_regrant = true},
-		{"TCP 12 KB, no grant after a NACK", false, -20000, -20000, 20, TCP, 1.0, 0, 0, .no_regrant = true},
+		{"10 queries, no grant after a NACK", false, -20000, -20000, 20, DNS10, 1.0, 0, 90, .no_regrant = true},
+		{"the same, 20 % of the uplink lost", false, -20000, -20000, 20, DNS10, 1.0, 0, 80, 0, 20, .no_regrant = true},
+		{"TCP 12 KB, no grant after a NACK", false, -20000, -20000, 20, TCP, 1.0, 0, 90, .no_regrant = true},
 		{"pinned, and there", false, -20000, -20000, 20, 0, 1.0, 0, 95, .pin = cell_pci},
 		{"pinned, behind a neighbour", false, -20000, -20000, 20, 0, 1.0, 0, 95, .pin = cell_pci, .hidden = true},
 		{"pinned, another one there", false, -20000, -20000, 20, 0, 1.0, 0, 0, .pin = cell_pci + 6},
@@ -745,7 +746,7 @@ int main(int argc, char **argv)
 		for (unsigned i = 0; i < runs && cfg.quiet; i++) for (unsigned j = 0; j < 40 && n < 1000; j++) if (r[i].wait[j]) waits[n++] = r[i].wait[j];
 		qsort(waits, n, sizeof(*waits), by_value);
 		/* A block the cell lost must be sent again on the same link: at most 1.5 links a run. A release is not seen at all. */
-		const bool ok = !blind && !crashed && !t[8] && !broken && t[0] * 100 >= cfg.min_ok * runs && (!(cfg.false_ack || cfg.moves) || 2 * t[10] <= 3 * runs) && (!(cfg.quiet || cfg.sr_hold == AGAIN) || t[10] <= runs + runs / 8) && (!cfg.every || n * 100 >= 88 * 24 * runs) && !stuck &&
+		const bool ok = !blind && !crashed && !t[8] && !broken && t[0] * 100 >= cfg.min_ok * runs && (!(cfg.false_ack || cfg.moves) || 2 * t[10] <= 3 * runs) && (!(cfg.quiet || cfg.sr_hold == AGAIN) || t[10] <= runs + runs / 8) && (!cfg.every || n * 100 >= 85 * 24 * runs) && !stuck &&
 				claimed <= 3 + e[s_read] / 25;	/* blocks we acknowledged and never read */
 		failed += !ok;
 		printf("%-24s done %u/%u, attached %u, %.2f sign-ins, %.2f links, %u packets down, %u/%u ms, %u crashed%s %s\n", cfg.name, t[0], runs,

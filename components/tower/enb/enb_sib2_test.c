@@ -31,9 +31,10 @@ static struct esp_sdr_sib2_rach expected(const struct enb_sib2_info *in)
 		.contention_timer = (uint8_t)in->contention_timer_sf, .max_msg3_tx = (uint8_t)in->max_harq_msg3_tx,
 		.pucch_delta_shift = (uint8_t)in->delta_pucch_shift, .pucch_cqi_prbs = (uint8_t)in->n_rb_cqi,
 		.pucch_cs = (uint8_t)in->n_cs_an,
+		.paging_cycle = (uint16_t)in->paging_cycle_rf, .paging_nb = (uint16_t)in->nb_t32,
 		.high_speed = in->high_speed, .extended_ul_cp = in->extended_ul_cp,
-		.pusch_ref_nondefault = in->group_hopping || in->group_assignment_pusch || in->sequence_hopping ||
-					in->pusch_cyclic_shift,
+		.group_hopping = in->group_hopping, .sequence_hopping = in->sequence_hopping,
+		.pusch_group = (uint8_t)in->group_assignment_pusch, .pusch_shift = (uint8_t)in->pusch_cyclic_shift,
 	};
 }
 
@@ -54,10 +55,10 @@ static int round_trip(const char *name, const struct enb_sib2_info *in, int tb_b
 	memset(&got, 0x5a, sizeof(got));
 	const int ret = esp_sdr_sib2_parse(msg, (size_t)tb_bytes, &got);
 	printf("  esp_sdr_sib2_parse rc %d: root %u prach_index %u high_speed %d zcz %u prach_rb %u group_a %u\n"
-	       "  contention %u msg3_tx %u delta_shift %u cqi_prbs %u n_cs %u n1pucch %u ext_cp %d pusch_ref_nondefault %d\n",
+	       "  contention %u msg3_tx %u delta_shift %u cqi_prbs %u n_cs %u n1pucch %u ext_cp %d pilots %d %d %u %u\n",
 	       ret, got.root, got.prach_index, got.high_speed, got.zcz, got.prach_rb, got.group_a_preambles,
 	       got.contention_timer, got.max_msg3_tx, got.pucch_delta_shift, got.pucch_cqi_prbs, got.pucch_cs,
-	       got.n1pucch, got.extended_ul_cp, got.pusch_ref_nondefault);
+	       got.n1pucch, got.extended_ul_cp, got.group_hopping, got.sequence_hopping, got.pusch_group, got.pusch_shift);
 	CHECK(ret == 0);
 	CHECK(got.root == want.root);
 	CHECK(got.prach_index == want.prach_index);
@@ -72,7 +73,8 @@ static int round_trip(const char *name, const struct enb_sib2_info *in, int tb_b
 	CHECK(got.pucch_cs == want.pucch_cs);
 	CHECK(got.n1pucch == want.n1pucch);
 	CHECK(got.extended_ul_cp == want.extended_ul_cp);
-	CHECK(got.pusch_ref_nondefault == want.pusch_ref_nondefault);
+	CHECK(got.group_hopping == want.group_hopping && got.sequence_hopping == want.sequence_hopping && got.pusch_group == want.pusch_group && got.pusch_shift == want.pusch_shift);
+	CHECK(got.paging_cycle == want.paging_cycle && got.paging_nb == want.paging_nb);
 
 	/* The parser must also accept the bare message (octet-padded, no transport block padding). */
 	CHECK(esp_sdr_sib2_parse(msg, (size_t)(bits + 7) / 8, &got) == 0);
@@ -110,7 +112,7 @@ int main(void)
 	CHECK(enb_sib2_message(&def, msg, sizeof(msg)) == bits);
 	CHECK(esp_sdr_sib2_parse(msg, sizeof(msg), &r) == 0);
 	CHECK(r.prach_index <= 15 && !r.high_speed && !r.extended_ul_cp && r.prach_rb <= 44 &&
-	      !r.pusch_ref_nondefault && r.max_msg3_tx > 2 && r.group_a_preambles > 10);
+	      !r.group_hopping && !r.pusch_group && r.max_msg3_tx > 2 && r.group_a_preambles > 10);
 	/* PRACH configuration 3: an opportunity in subframe 1 of every frame (no SFN needed). */
 	for (unsigned sfn = 0; sfn < 4; sfn++)
 		for (unsigned sf = 0; sf < 10; sf++)

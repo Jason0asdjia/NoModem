@@ -67,9 +67,22 @@ static cplxf g_h2[1], g_h3[1];
 static float g_cfo_hz;
 void esp_sdr_dl_set_cfo(float hz) { g_cfo_hz = hz; }
 float esp_sdr_dl_get_cfo(void) { return g_cfo_hz; }
-/* The receiver's own DC, from the last full sync. Left in, the CFO correction moves it between the subcarriers at the
+/* The receiver's own DC, from the last sync or whole subframe: it moves with each retune. Left in, the CFO correction moves it between the subcarriers at the
  * carrier's centre: with 20 counts on a weak signal the data blocks there fail from 2.3 kHz on, the DCIs do not. */
-static float g_dc_i, g_dc_q;
+static float g_dc_i, g_dc_q, g_level = 1;
+float esp_sdr_dl_level(void) { return g_level; }
+static void measure_dc(const uint32_t *words, int n, int step)
+{
+	int32_t i = 0, q = 0, count = 0;
+	int64_t power = 0;
+	for (int k = 0; k < n; k += step, count++) {
+		const int a = esp_sdr_rx_i(words[k]), b = esp_sdr_rx_q(words[k]);
+		i += a, q += b, power += a * a + b * b;
+	}
+	g_dc_i = (float)i / (float)count;
+	g_dc_q = (float)q / (float)count;
+	g_level = sqrtf(MAX((float)power / (float)count - g_dc_i * g_dc_i - g_dc_q * g_dc_q, 1.0f));
+}
 
 /* Used subcarrier (0 to 599, without the one at 0 Hz) -> bin. */
 static inline int used_bin(int used_sc) { return used_sc + (used_sc >= NUSED / 2); }
@@ -190,6 +203,7 @@ struct dl_control_crs {
 	const cplxf *data[2];
 	struct pusch_workspace turbo_workspace;
 	int first_cached_symbol;
+	int16_t *held;	/* the soft bits of the block's earlier copies; this one's are added */
 };
 
 static cplxf crs_interp(const cplxf *h, int off, int k);
@@ -367,6 +381,10 @@ static int pdsch_decode(const uint32_t* words, int n, int start, int subframe, i
 	}
 demap_done:;
 	pusch_arena_rewind(mk);   /* free dft/td/ref/sbuf/invh; wb persists */
+	for (int i = 0; control && control->held && i < Ncb; i++) {
+		const int v = control->held[i] += wb[i] != (int16_t)RXNULL ? wb[i] : 0;
+		if (v) wb[i] = (int16_t)v;
+	}
 	int8_t *input = pusch_arena_alloc((uint32_t)outlen);
 	if (!input) return -14;
 	rm_collect(input, wb, outlen / 3, nrows, ndummy, (int16_t)RXNULL);
@@ -491,6 +509,7 @@ int esp_sdr_dl_refine_cp_tracked(const uint32_t *words, int n, int nominal, int 
 
 int esp_sdr_dl_refine_cp(const uint32_t *words, int n, int nominal)
 {
+	if (n >= 8000) measure_dc(words, n, 4);	/* half a subframe or more: a word of the cell's own is no DC */
 	return esp_sdr_dl_refine_cp_status(words, n, nominal, 224, false, NULL);
 }
 
@@ -505,14 +524,8 @@ int esp_sdr_dl_sync_timing(const uint32_t* words, int n, int* slot16_out)
 	for (int b = 0; b < NFB; b++) { fr[b] = 0; fi[b] = 0; }
 	const int lag = 1067;
 	/* DC (LO leakage) biases the CFO toward 0: remove the capture mean first. */
-	int32_t sum_i = 0, sum_q = 0;
-	for (int k = 0; k < n; k++) {
-		sum_i += esp_sdr_rx_i(words[k]);
-		sum_q += esp_sdr_rx_q(words[k]);
-	}
-	const float mi = (float)sum_i / (float)n, mq = (float)sum_q / (float)n, mm = mi * mi + mq * mq;
-	g_dc_i = mi;
-	g_dc_q = mq;
+	measure_dc(words, n, 1);
+	const float mi = g_dc_i, mq = g_dc_q, mm = mi * mi + mq * mq;
 	/* fr += (a - m) conj(b - m) per bin: integer products per FBIN samples, mean terms once per group. */
 	for (int k0 = 0, b = 0; k0 + lag < n; k0 += FBIN, b = b + 1 == NFB ? 0 : b + 1) {
 		const int k1 = k0 + FBIN < n - lag ? k0 + FBIN : n - lag;
@@ -631,7 +644,8 @@ DL_COLD int esp_sdr_dl_find_pci(const uint32_t *words, int n)
 }
 
 /* Fine CFO from the CRS of subframe sf at start, added to the CFO in force: symbols 0/7 and 4/11 (0.5 ms apart,
- * ambiguous every 2 kHz); 4 -> 7 (unambiguous to +-2.3 kHz) picks the branch. *coh: the CRS coherence there. */
+ * ambiguous every 2 kHz); 0 -> 4 and 4 -> 7 together pick the branch, to +-7 kHz: the cyclic prefix that gave the CFO in
+ * force also hears the carriers next to this one. *coh: the CRS coherence there. */
 int esp_sdr_dl_track_cfo(const uint32_t *words, int n, int start, int sf, float *coh)
 {
 	pusch_arena_reset();
@@ -648,7 +662,8 @@ int esp_sdr_dl_track_cfo(const uint32_t *words, int n, int start, int sf, float 
 		for (int i = 0; i < NCRS; i++) hs[c * NCRS + i] = grid_at(td2, kp[i]) * conjf(ref2[i]);
 	}
 	const cplxf *h0 = hs, *h4 = hs + NCRS, *h7 = hs + 2 * NCRS, *h11 = hs + 3 * NCRS;
-	double pr = 0, pi = 0, mr = 0, mi = 0;
+	double pr = 0, pi = 0;
+	cplxf before = 0, after = 0;	/* 0 -> 4, 4 -> 7 */
 	for (int i = 0; i < NCRS; i++) {
 		cplxf x = h7[i] * conjf(h0[i]) + h11[i] * conjf(h4[i]);
 		pr += crealf(x); pi += cimagf(x);
@@ -657,18 +672,20 @@ int esp_sdr_dl_track_cfo(const uint32_t *words, int n, int start, int sf, float 
 	const int s0 = PCI % 6, jo = ((s0 + 3) % 6 < s0) ? 0 : -1;
 	for (int i = 1; i + 1 < NCRS; i++) {
 		cplxf hi4 = 0.5f * (h4[i + jo] + h4[i + jo + 1]);
-		cplxf x = h7[i] * conjf(hi4);
-		mr += crealf(x); mi += cimagf(x);
+		before += hi4 * conjf(h0[i]);
+		after += h7[i] * conjf(hi4);
 	}
 	const double t_p = 0.5e-3, t_m = 3296.0 / 15.36e6;
-	double fp = atan2(pi, pr) / (2.0 * M_PI * t_p);
-	double fm = atan2(mi, mr) / (2.0 * M_PI * t_m);
-	double best_f = fp, bd = 1e9;
-	for (int m = -2; m <= 2; m++) {
-		double c = fp + m / t_p;
-		double d = fabs(c - fm);
-		if (d < bd) { bd = d; best_f = c; }
+	const double fp = atan2(pi, pr) / (2.0 * M_PI * t_p);
+	double best_f = fp, best = -1e30;
+	for (int m = -3; m <= 3; m++) {
+		const double c = fp + m / t_p;
+		const cplxf turn4 = cexpf(-2.0f * (float)(M_PI * c * (t_p - t_m)) * I), turn7 = cexpf(-2.0f * (float)(M_PI * c * t_m) * I);
+		const double fit = crealf(before * turn4) + crealf(after * turn7);
+		if (fit > best) { best = fit; best_f = c; }
 	}
+	/* Silence after symbol 4: 0 -> 4 alone, to +-1.7 kHz. Only for our own cell's subframe 9; goes once that has all its pilots (docs/roadmap.md). */
+	if (hypot(pr, pi) < cabsf(before)) best_f = cargf(before) / (2.0 * M_PI * (t_p - t_m));
 	g_cfo_hz += (float)best_f;
 	/* The coherence esp_sdr_rar_chest_test gives at start, from the same 4 CRS symbols. */
 	double cn = 0, cd = 0;
@@ -1358,7 +1375,7 @@ static __attribute__((noipa)) /* keeps the measured code */ int phich_from_captu
 			      struct esp_sdr_ul_grant *grant)
 {
 	if (adaptive) *adaptive = 0;
-	if (PCI != CELL_TAB_PCI || subframe < 0 || subframe >= 10 || rb_start >= 50) {
+	if (PCI != CELL_TAB_PCI || subframe < 0 || subframe >= 10) {
 		return -EINVAL;
 	}
 
@@ -1377,7 +1394,7 @@ static __attribute__((noipa)) /* keeps the measured code */ int phich_from_captu
 	srsran_sequence_state_t seq;
 	srsran_sequence_state_init(&seq, (uint32_t)(subframe + 1) * (2U * PCI + 1U) * 512U + PCI);
 	srsran_sequence_state_gen_f(&seq, 1.0f, descramble, 12);
-	const unsigned group = rb_start % 7, sequence = (rb_start / 7) % 8;
+	const unsigned group = rb_start % cell_phich_groups, sequence = (rb_start / cell_phich_groups) % 8;
 	float projection[3] = {0};
 	for (int r = 0; r < 3; r++) {
 		float soft[8];
@@ -1539,7 +1556,7 @@ static bool pdcch_candidate(const float *candidate, int aggregation,
 
 static bool common_dl_rnti(uint16_t rnti)
 {
-	return (rnti >= 1 && rnti <= 10) || rnti == 0xffff;
+	return (rnti >= 1 && rnti <= 10) || rnti >= 0xfffe;
 }
 
 static bool decode_localized_1a(const uint8_t bits[dci_bits], bool common, int cce,
@@ -1565,7 +1582,7 @@ static bool decode_localized_1a(const uint8_t bits[dci_bits], bool common, int c
 	}
 	*grant = (struct esp_sdr_rar_dl_grant){
 		.rb_start = rb, .nprb = length, .K = tbs + 24,
-		.rv = dci_field(bits + 22, 2), .cce = cce,
+		.rv = dci_field(bits + 22, 2), .cce = cce, .process = dci_field(bits + 18, 4),
 	};
 	return true;
 }
@@ -2005,7 +2022,7 @@ static int pdcch_dl_grant(const uint32_t *words, int n, int start, int subframe,
 	bool common = common_dl_rnti(rnti);
 	/* Start the two likely data symbols while CPU0 decodes PCFICH (still valid if the CFI changes). */
 	struct pdsch_fft_job job = {.words = words, .n = n, .start = start, .symbol = 2};
-	bool early_rar = common && rnti != 0xffff;
+	bool early_rar = common && rnti <= 10;
 	bool submitted = early_rar && submit_prefetch_fft(&job, common);
 	if (FOUR_PORTS) { /* ports 2 and 3 first: their CRS are in symbol 1 */
 		demod_symbol(words, n, start, 1, fft);
@@ -2063,11 +2080,10 @@ static int pdcch_dl_grant(const uint32_t *words, int n, int start, int subframe,
 	return ret;
 }
 
-DL_COLD int esp_sdr_si_from_capture(const uint32_t *words, int n, int start, int sf,
+DL_COLD int esp_sdr_common_from_capture(const uint32_t *words, int n, int start, int sf, uint16_t rnti,
 			   uint8_t *out, size_t capacity)
 {
 	if (!words || !out || n <= 0 || sf < 0 || sf > 9) return -EINVAL;
-	const uint16_t rnti = 0xffff;
 	struct dl_control_crs control = {0};
 	struct esp_sdr_rar_dl_grant grant;
 	int cfi = 0;
@@ -2100,6 +2116,17 @@ static struct pusch_workspace msg4_turbo_workspace(const uint32_t *words)
 	return (struct pusch_workspace){0};
 }
 
+static struct {
+	int16_t *soft;
+	int K, process;
+} msg4_held;
+
+void esp_sdr_msg4_forget(void)
+{
+	free(msg4_held.soft);
+	msg4_held.soft = NULL;
+}
+
 int esp_sdr_msg4_from_capture(const uint32_t *words, int n, int start, int subframe, uint16_t rnti,
 			      uint8_t *out, size_t out_size, int *grant_cce)
 {
@@ -2124,15 +2151,20 @@ int esp_sdr_msg4_from_capture(const uint32_t *words, int n, int start, int subfr
 	int prefix = 2 * (grant.K + 4);
 	int data_bits = grant.rv == 0 && prefix < bits ? prefix : bits;
 	int crc = 0;
+	if (msg4_held.K != grant.K || msg4_held.process != grant.process) esp_sdr_msg4_forget();
+	if (!msg4_held.soft) msg4_held.soft = calloc(3U * NCOLS_RM * ((unsigned)grant.K / NCOLS_RM + 2U), sizeof(int16_t));
+	msg4_held.K = grant.K, msg4_held.process = grant.process;
 
 	/* At RV 0 the first symbols often suffice for the CRC; the full decode stays for weak receptions. */
+	control.held = data_bits == bits ? msg4_held.soft : NULL;
 	rc = pdsch_decode(words, n, start, subframe, grant.rb_start, grant.nprb, grant.rv, cfi,
 			  cinit, grant.K, data_bits, out, &crc, &control);
 	if (rc == 0 && !crc && data_bits < bits) {
-		data_bits = bits;
+		control.held = msg4_held.soft;
 		rc = pdsch_decode(words, n, start, subframe, grant.rb_start, grant.nprb, grant.rv, cfi,
-				  cinit, grant.K, data_bits, out, &crc, &control);
+				  cinit, grant.K, bits, out, &crc, &control);
 	}
+	if (crc) esp_sdr_msg4_forget();
 	return rc < 0 ? rc : crc ? grant.K / 8 - ESP_SDR_RAR_CRC_BYTES : 0;
 }
 

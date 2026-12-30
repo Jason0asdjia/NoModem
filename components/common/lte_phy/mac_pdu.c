@@ -44,15 +44,7 @@ int esp_sdr_msg3_mac_pdu(uint8_t *out, uint32_t tbs_bytes, const uint8_t *ccch)
   return 0;
 }
 
-struct dl_ccch_sdu {
-  const uint8_t *bytes;
-  size_t size;
-  uint8_t ta_command;
-  bool ta_present;
-};
-
-static int msg4_contention(const uint8_t *pdu, size_t size, const uint8_t *request,
-                           struct dl_ccch_sdu *ccch)
+int esp_sdr_msg4_contention(const uint8_t *pdu, size_t size, const uint8_t *request, struct esp_sdr_dl_ccch *ccch)
 {
   if (pdu == NULL || request == NULL || size == 0) return -EINVAL;
 
@@ -103,10 +95,6 @@ static int msg4_contention(const uint8_t *pdu, size_t size, const uint8_t *reque
   } while (header & 0x20U);
 
   if (payload_size > size - cursor) return -EBADMSG;
-  if (identity == SIZE_MAX ||
-      memcmp(pdu + cursor + identity, request, ESP_SDR_MSG3_CCCH_BYTES) != 0) {
-    return 0;
-  }
   if (ccch && ccch_offset != SIZE_MAX) {
     ccch->bytes = pdu + cursor + ccch_offset;
     ccch->size = implicit_ccch ? size - cursor - ccch_offset : ccch_size;
@@ -115,147 +103,7 @@ static int msg4_contention(const uint8_t *pdu, size_t size, const uint8_t *reque
     ccch->ta_present = true;
     ccch->ta_command = pdu[cursor + ta_offset] & 0x3fU;
   }
-  return 1;
-}
-
-int esp_sdr_msg4_matches_request(const uint8_t *pdu, size_t size, const uint8_t *request)
-{
-  return msg4_contention(pdu, size, request, NULL);
-}
-
-static bool rrc_srb1(struct rrc_bits *in, struct esp_sdr_rrc_setup_sr *sr)
-{
-  if (rrc_read(in, 1) || rrc_read(in, 1)) return false; /* One SRB and no extensions. */
-  unsigned fields = rrc_read(in, 2);
-  if (rrc_read(in, 1)) return false; /* SRB identity 1. */
-  sr->t_poll_ms = 45; /* SRB1 default (TS 36.331 9.2.1.1) */
-  if ((fields & 2) && !rrc_read(in, 1)) {
-    if (rrc_read(in, 3) != 0) return false; /* Root RLC-Config AM. */
-    unsigned t = rrc_read(in, 6); /* t-PollRetransmit: ms5..ms250 by 5, ms300..ms500 by 50 */
-    sr->t_poll_ms = (uint16_t)(t < 50 ? 5 * (t + 1) : t < 55 ? 50 * (t - 44) : 500);
-    rrc_read(in, 21); /* Other AM timers and poll thresholds. */
-  }
-  if ((fields & 1) && !rrc_read(in, 1)) {
-    if (rrc_read(in, 1)) return false;
-    if (rrc_read(in, 1)) {
-      unsigned group = rrc_read(in, 1);
-      rrc_read(in, 11); /* Priority, bit rate and bucket size. */
-      if (group) sr->srb1_lcg = rrc_read(in, 2);
-    }
-  }
-  return true;
-}
-
-static bool rrc_mac_main(struct rrc_bits *in, struct esp_sdr_rrc_setup_sr *sr)
-{
-  if (rrc_read(in, 1)) return true; /* Default configuration. */
-  if (rrc_read(in, 1)) return false;
-  unsigned fields = rrc_read(in, 3);
-  if (fields & 4) {
-    unsigned ul_fields = rrc_read(in, 2);
-    if (ul_fields & 2) rrc_read(in, 4); /* maxHARQ-Tx. */
-    if (ul_fields & 1) rrc_read(in, 4); /* periodicBSR-Timer. */
-    rrc_read(in, 3); /* retxBSR-Timer. */
-    if (rrc_read(in, 1)) return false; /* TTI bundling requires a different scheduler. */
-  }
-  if ((fields & 2) && rrc_read(in, 1)) return false; /* DRX setup. */
-  rrc_read(in, 3); /* timeAlignmentTimerDedicated. */
-  if ((fields & 1) && rrc_read(in, 1)) rrc_read(in, 8); /* PHR setup. */
-  return true;
-}
-
-static bool rrc_physical_setup(struct rrc_bits *in, struct esp_sdr_rrc_setup_sr *sr)
-{
-  if (rrc_read(in, 1)) return false;
-  unsigned fields = rrc_read(in, 10);
-  if (fields & 0x200) rrc_read(in, 3); /* PDSCH p-a. */
-  if (fields & 0x100) {
-    if (rrc_read(in, 1) || rrc_read(in, 1)) return false; /* Bundling or ACK repetition. */
-  }
-  sr->beta = fields & 0x080 ? rrc_read(in, 12) : 0xACFU; /* PUSCH beta offsets; absent: 36.331 9.2.4 defaults. */
-  if (fields & 0x040) {
-    unsigned filter = rrc_read(in, 1);
-    rrc_read(in, 14); /* Dedicated power offsets and accumulation flags. */
-    if (filter) {
-      if (rrc_read(in, 1)) return false;
-      rrc_read(in, 4);
-    }
-  }
-  if ((fields & 0x020) && rrc_read(in, 1)) return false; /* PUCCH TPC setup. */
-  if ((fields & 0x010) && rrc_read(in, 1)) return false; /* PUSCH TPC setup. */
-  if (fields & 0x008) {
-    unsigned cqi = rrc_read(in, 2);
-    if (cqi & 2) sr->cqi_aperiodic = (uint8_t)(rrc_read(in, 3) + 1U);
-    rrc_read(in, 3); /* RS EPRE offset. */
-    if ((cqi & 1) && rrc_read(in, 1)) {
-      unsigned ri = rrc_read(in, 1);
-      sr->cqi_present = true;
-      rrc_read(in, 11); /* n(2)PUCCH. */
-      sr->cqi_pmi_index = rrc_read(in, 10);
-      sr->cqi_subband = rrc_read(in, 1);
-      if (sr->cqi_subband) rrc_read(in, 2); /* Subband k. */
-      if (ri) {
-        sr->ri_present = true;
-        sr->ri_index = rrc_read(in, 10);
-      }
-      rrc_read(in, 1); /* simultaneousAckNackAndCQI. */
-    }
-  }
-  if ((fields & 0x004) && rrc_read(in, 1)) return false; /* Dedicated SRS setup. */
-  if ((fields & 0x002) && !rrc_read(in, 1)) {
-    static const uint8_t codebook_bits[] = {2, 4, 6, 64, 4, 16, 4, 16};
-    unsigned codebook = rrc_read(in, 1);
-    rrc_read(in, 3); /* transmissionMode. */
-    if (codebook) {
-      unsigned count = codebook_bits[rrc_read(in, 3)];
-      rrc_read(in, count);
-    }
-    if (rrc_read(in, 1)) return false; /* UE antenna selection setup. */
-  }
-  if ((fields & 1) && rrc_read(in, 1)) {
-    sr->sr_present = true;
-    sr->resource = rrc_read(in, 11);
-    sr->index = rrc_read(in, 8);
-    rrc_read(in, 3); /* dsr-TransMax. */
-  }
-  return true;
-}
-
-static int rrc_setup(const struct dl_ccch_sdu *ccch, struct esp_sdr_rrc_setup_sr *sr)
-{
-  struct rrc_bits in = {.bytes = ccch->bytes, .bits = ccch->size * 8};
-  const unsigned message = rrc_read(&in, 3);
-  if (message == 2) { /* RRCConnectionReject: r8, waitTime */
-    if (rrc_read(&in, 3)) return -ENOTSUP;
-    rrc_read(&in, 1);
-    sr->wait_s = (uint8_t)(1U + rrc_read(&in, 4));
-    return in.truncated ? -EBADMSG : -ECONNREFUSED;
-  }
-  if (message != 3) return in.truncated ? -EBADMSG : -ENOTSUP;
-  sr->transaction = rrc_read(&in, 2);
-  if (rrc_read(&in, 6)) return -ENOTSUP; /* Release 8 and no sequence extensions. */
-  unsigned fields = rrc_read(&in, 6);
-  bool supported = (fields & 0x20) && !(fields & 0x1a) && rrc_srb1(&in, sr) &&
-                   (!(fields & 4) || rrc_mac_main(&in, sr)) &&
-                   (!(fields & 1) || rrc_physical_setup(&in, sr));
-  if (in.truncated) return -EBADMSG;
-  if (!supported) return -ENOTSUP;
-  unsigned padding = in.bits - in.pos;
-  return padding <= 7 && rrc_read(&in, padding) == 0 ? 1 : -EBADMSG;
-}
-
-int esp_sdr_msg4_setup_request(const uint8_t *pdu, size_t size, const uint8_t *request,
-                              struct esp_sdr_rrc_setup_sr *sr)
-{
-  if (!sr) return -EINVAL;
-  struct dl_ccch_sdu ccch = {0};
-  int ret = msg4_contention(pdu, size, request, &ccch);
-  if (ret != 1) return ret;
-  *sr = (struct esp_sdr_rrc_setup_sr){
-    .ta_command = ccch.ta_command,
-    .ta_present = ccch.ta_present,
-  };
-  return ccch.bytes ? rrc_setup(&ccch, sr) : -ENODATA;
+  return identity != SIZE_MAX && memcmp(pdu + cursor + identity, request, ESP_SDR_MSG3_CCCH_BYTES) == 0;
 }
 
 int esp_sdr_rar_parse_with_backoff(const uint8_t *pdu, size_t len, struct esp_sdr_rar *rars,

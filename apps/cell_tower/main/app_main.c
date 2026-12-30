@@ -44,7 +44,9 @@
 			       * loops run free, and it is lost 2 us (10 s) after each attach. 4 needs heap and staging time */
 #endif
 #define TOWER_PEAK   500         /* DAC amplitude of the strongest sample (<= 511) */
+#ifndef TOWER_GAIN               /* TOWER_DEFS */
 #define TOWER_GAIN   14          /* TX power ladder 0..17, 2 dB a step; enb_sib2.h's referenceSignalPower goes with it */
+#endif
 
 /* The carrier comes from this board's crystal correction (board_xtal NVS, as cell_scan measures and stores it): a
  * commercial UE only takes a carrier within ~4 ppm of its reference, which follows the last cell it camped on, even

@@ -1,7 +1,20 @@
 menu "LTE cell and board"
 
+    choice LTE_RADIO
+        prompt "The radio behind the network interface"
+        default LTE_RADIO_4G
+        help
+            Which phone lte_netif runs. The app also names the radio's component in REQUIRES: nr_ue for 5G.
+
+        config LTE_RADIO_4G
+            bool "4G"
+        config LTE_RADIO_5G
+            bool "5G (components/modem/nr_ue, work in progress)"
+    endchoice
+
     config LTE_CELL_20MHZ
         bool "The cell is 20 MHz wide (no: 10 MHz)"
+        depends on LTE_RADIO_4G
         default n
         help
             A build signs in to cells of one width. 20 MHz also needs the project settings of
@@ -10,7 +23,7 @@ menu "LTE cell and board"
 
     config LTE_CELL_DL_MHZ
         int "Cell: downlink frequency (MHz)"
-        default 0 if LTE_CELL_20MHZ
+        default 0 if LTE_CELL_20MHZ || LTE_RADIO_5G
         default 2140
         help
             10 MHz: the one cell of this build (FDD). The defaults are a made-up example cell; yours:
@@ -36,16 +49,6 @@ menu "LTE cell and board"
         help
             Pin the phone to this cell: another one on the frequency is never joined, however strong, neither at the
             sign-in nor at a re-join or a new sync. The cell not heard: the phone does not transmit.
-
-    config LTE_UE_STAY_S
-        int "Stay connected this long after the last packet (s)"
-        range 5 86400
-        default 60
-        help
-            Networks end the connection of a phone that is quiet for some 10 s; it keeps its address. So long after its last
-            packet the phone connects again at once: the next packet goes out sooner, and packets to the phone reach it.
-            It costs no data, but some transmit time (about 4 ms a second) and the radio task's core. Then the phone rests,
-            and the next packet waits a few seconds.
 
     config LTE_BOARD_XTAL_PPB
         int "Board: crystal correction (parts per billion, 0: auto)"

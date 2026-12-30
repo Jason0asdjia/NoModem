@@ -53,12 +53,14 @@ struct nr_pusch nr_msg3(const struct nr_rar *r, const struct nr_sib1 *s, int pci
 	return p;
 }
 
+#define IDENTITY(p, x) ((p)->x ? (p)->x - 1 : (p)->pci)
+
 /* Additional position 2 (38.211 table 6.4.1.1.3-3): type A counts from the slot's start, as downlink; type B from the block's. */
 static bool pilot_at(const struct nr_pusch *p, int l)
 {
-	if (!p->type_b) return nr_is_pilot_of(p->single ? 1 : 2, p->first_pilot, p->symbol, p->symbols, l);
+	if (!p->type_b) return nr_is_pilot_of(2 - p->fewer, p->first_pilot, p->symbol, p->symbols, l);
 	const int d = p->symbols, at = l - p->symbol, step = d >= 12 ? 5 : d >= 10 || (d >= 5 && d <= 7) ? 4 : d >= 8 ? 3 : 14, last = d >= 8 ? 2 * step : step;
-	return at == 0 || at == last || (at == step && !p->single);
+	return at == 0 || (at == last && p->fewer < 2) || (at == step && !p->fewer);
 }
 
 int nr_pusch_bits(const struct nr_pusch *p)
@@ -70,8 +72,19 @@ int nr_pusch_bits(const struct nr_pusch *p)
 
 int nr_pusch_size(const struct nr_pusch *p) { return nr_block_size(p->mcs, p->prbs, nr_pusch_bits(p) / (12 * nr_mcs_bits(p->mcs) * p->prbs), 0); }
 
+/* 38.212 5.3.3.3, 5.4.3, 38.211 6.3.2.5.1: a report's 3 to 11 bits, the first one lowest. */
+static void report_encode(const struct nr_pusch *p, unsigned report, uint8_t *bits)
+{
+	static const uint16_t basis[32] = {0x403, 0x607, 0x749, 0x50d, 0x48f, 0x5d3, 0x755, 0x599, 0x69b, 0x65d, 0x6e5, 0x567, 0x7a9, 0x6ab, 0x4b1, 0x6f3,
+					      0x277, 0x139, 0x0fb, 0x061, 0x445, 0x60b, 0x591, 0x717, 0x3df, 0x4e3, 0x32d, 0x3af, 0x175, 0x1fd, 0x7ff, 0x001};
+	const int e = 16 * p->prbs * p->symbols;
+	for (int i = 0; i < e; i++) bits[i] = (uint8_t)(__builtin_popcount(report & basis[i % 32]) & 1);
+	srsran_sequence_apply_bit(bits, bits, (uint32_t)e, ((uint32_t)p->rnti << 15) + (uint32_t)IDENTITY(p, data));
+}
+
 void nr_pusch_encode(const struct nr_pusch *p, const uint8_t *block, uint8_t *bits)
 {
+	if (p->report) return report_encode(p, (unsigned)block[0] << 8 | block[1], bits);
 	static const uint8_t start[4] = {0, 13, 25, 43};
 	uint8_t code[52 * 208];
 	struct nr_ldpc c;
@@ -88,17 +101,27 @@ void nr_pusch_encode(const struct nr_pusch *p, const uint8_t *block, uint8_t *bi
 			for (const uint8_t *from = code + to; run && k < e; run--, k += q) bits[k] = *from++;
 			at = stop - run == 52 * c.z ? 0 : stop - run - 2 * c.z;
 		}
-	srsran_sequence_apply_bit(bits, bits, (uint32_t)e, ((uint32_t)p->rnti << 15) + (uint32_t)p->pci);
+	srsran_sequence_apply_bit(bits, bits, (uint32_t)e, ((uint32_t)p->rnti << 15) + (uint32_t)IDENTITY(p, data));
 }
 
 bool nr_pusch_symbol(const struct nr_pusch *p, const uint8_t *bits, int l, float *tones)
 {
 	const int n = 12 * p->prbs;
 	if (l < p->symbol || l >= p->symbol + p->symbols) return false;
+	if (p->report) {	/* 38.211 6.4.1.3.2: a pilot in the second of three tones */
+		srsran_sequence_state_t q;
+		nr_pilots_start(&q, IDENTITY(p, pilots), 0, p->slot, l, 4 * (p->base + p->prb));
+		bits += 16 * p->prbs * (l - p->symbol);
+		for (int k = 0; k < n; k++) {
+			if (k % 3 == 1) srsran_sequence_state_gen_f(&q, (float)M_SQRT1_2, tones + 2 * k, 2);
+			else for (int i = 0; i < 2; i++) tones[2 * k + i] = *bits++ ? -(float)M_SQRT1_2 : (float)M_SQRT1_2;
+		}
+		return true;
+	}
 	if (pilot_at(p, l)) {	/* every second tone, 3 dB up: the tones between stay empty */
 		srsran_sequence_state_t q;
 		float r[2];
-		nr_pilot_sequence(&q, p->pci, p->slot, l, 6 * (p->base + p->prb));
+		nr_pilots_start(&q, IDENTITY(p, pilots), p->seed, p->slot, l, 6 * (p->base + p->prb));
 		memset(tones, 0, sizeof(float) * 2 * (size_t)n);
 		for (int k = 0; k < n; k += 2) {
 			srsran_sequence_state_gen_f(&q, 1.0f, r, 2);
@@ -118,10 +141,19 @@ bool nr_pusch_symbol(const struct nr_pusch *p, const uint8_t *bits, int l, float
 int nr_pucch_resource(int cce, int cces, int indicator) { return 2 * cce / cces + 2 * indicator; }
 
 /* The part of an answer symbol l lies in, before or after the hop. */
-static int part(const struct nr_place *own, int l) { return own ? l >= own->start + own->symbols / 2 : l >= 7; }
+static int part(const struct nr_place *own, int l) { return own ? own->prb2 != own->prb && l >= own->start + own->symbols / 2 : l >= 7; }
+
+/* What symbol l adds to an answer's phase so that several phones share a place (38.211 table 6.3.2.4.1-2), in quarters of pi: the pilots and the others of a hop
+ * each have their own row of n, this is number m of it. */
+static float spread(const struct nr_place *own, int l)
+{
+	const int half = own->symbols / 2, k = l - own->start, first = own->prb2 != own->prb && k >= half ? half : 0, end = own->prb2 != own->prb && k < half ? half : own->symbols;
+	const int m = (k - first) / 2, n = (end - (first + (k - first) % 2) + 1) / 2;
+	return 8.0f * (n == 4 ? (float)(own->occ == 1 ? m % 2 : own->occ == 2 ? m / 2 : own->occ == 3 ? (m + 1) / 2 % 2 : 0) / 2.0f : (float)(own->occ * m % n) / (float)n);
+}
 
 /* Symbol l of an answer: the block (returned), the sequence u, its cyclic shift, the symbol's phase in quarters of pi. */
-static int pucch_place(const struct nr_sib1 *s, int pci, int slot, int r, const struct nr_place *own, bool ack, int l, int *u, int *shift, int *turn)
+static int pucch_place(const struct nr_sib1 *s, int pci, int slot, int r, const struct nr_place *own, bool ack, int l, int *u, int *shift, float *turn)
 {
 	const int id = s->pucch_hopping_id < 0 ? pci : s->pucch_hopping_id, hop = part(own, l);
 	const int shifts = s->pucch_set == 11 ? 2 : 4, offset = s->pucch_set == 13 ? 2 : s->pucch_set == 14 ? 4 : 0;
@@ -140,16 +172,20 @@ static int pucch_place(const struct nr_sib1 *s, int pci, int slot, int r, const 
 	srsran_sequence_state_init(&q, (uint32_t)id);
 	srsran_sequence_state_advance(&q, 8U * (uint32_t)(14 * slot + l));
 	srsran_sequence_state_gen_f(&q, 1.0f, c, 8);
-	*shift = own ? own->shift : r % 8 % shifts * (12 / shifts);
+	*shift = own ? own->shift + (own->brief ? 6 * ack + 3 * own->also : 0) /* 38.213 tables 9.2.3-3, 9.2.5-1 */ : r % 8 % shifts * (12 / shifts);
 	for (int m = 0; m < 8; m++) *shift += c[m] < 0 ? 1 << m : 0;
 	*shift %= 12;
 	/* Pilots in the even symbols, the answer (BPSK) in the odd ones: d = (1 + j) / sqrt(2), or its negative. */
-	*turn = (l - (own ? own->start : 0)) % 2 ? (ack ? 5 : 1) : 0;
-	if (own) return l >= own->start && l < own->start + own->symbols ? hop ? own->prb2 : own->prb : -1;
+	*turn = (l - (own ? own->start : 0)) % 2 && !(own && own->brief) ? (ack ? 5 : 1) : 0;
+	if (own) {
+		const bool sent = l >= own->start && l < own->start + own->symbols;
+		if (sent && own->occ) *turn += spread(own, l);
+		return !sent ? -1 : hop ? own->prb2 : own->prb;
+	}
 	return (r < 8) != hop ? low : high;
 }
 
-static void pucch_tones(int u, int shift, int turn, float tones[24])
+static void pucch_tones(int u, int shift, float turn, float tones[24])
 {
 	/* The sequences of 12 (38.211 table 5.2.2.2-2): 2 bits a value, (phi + 3) / 2. */
 	static const uint32_t phi[30] = {
@@ -160,7 +196,7 @@ static void pucch_tones(int u, int shift, int turn, float tones[24])
 	0xf1fe24, 0x998f6c, 0x616639, 0x2c93f0, 0x8e56b6, 0x3970cc
 	};
 	for (int n = 0; n < 12; n++) {
-		const float a = (float)M_PI * ((float)(shift * n % 12) / 6.0f + (float)((int)(phi[u] >> (2 * n) & 3U) * 2 - 3 + turn) / 4.0f);
+		const float a = (float)M_PI * ((float)(shift * n % 12) / 6.0f + ((float)((int)(phi[u] >> (2 * n) & 3U) * 2 - 3) + turn) / 4.0f);
 		tones[2 * n] = cosf(a);
 		tones[2 * n + 1] = sinf(a);
 	}
@@ -168,7 +204,8 @@ static void pucch_tones(int u, int shift, int turn, float tones[24])
 
 int nr_pucch_symbol(const struct nr_sib1 *s, int pci, int slot, int r, const struct nr_place *own, bool ack, int l, float tones[24])
 {
-	int u, shift, turn;
+	int u, shift;
+	float turn;
 	const int prb = pucch_place(s, pci, slot, r, own, ack, l, &u, &shift, &turn);
 	pucch_tones(u, shift, turn, tones);
 	return prb;
@@ -192,14 +229,14 @@ struct msg3 {
 	int32_t lo_khz;
 	int first;
 	uint8_t *bits;
-	cplxf (*t)[12 * NR_MSG3_PRB];	/* a symbol for each core */
+	cplxf *t;	/* a symbol for each core */
 };
 
 static struct lte_ul_symbol msg3_symbol(void *user, int l, unsigned worker)
 {
 	const struct msg3 *m = user;
 	const int n = 12 * m->p->prbs;
-	cplxf *t = m->t[worker];
+	cplxf *t = m->t + (int)worker * n;
 	if (nr_pusch_symbol(m->p, m->bits, l, (float *)t)) nr_settle(t, n, l, m->lo_khz);
 	else memset(t, 0, (size_t)n * sizeof(cplxf));
 	return (struct lte_ul_symbol){.bins = t, .count = (unsigned)n, .first_subcarrier = m->first};
@@ -217,7 +254,8 @@ enum { base_points = 256, base_words = NR_PUCCH_BASE / 2 };
 
 void nr_pucch_begin(struct nr_answer *a, int16_t *room)
 {
-	int u, before = -1, shift, turn;
+	int u, before = -1, shift;
+	float turn;
 	for (int hop = 0; hop < 2; before = u, hop++) {
 		(void)pucch_place(a->s, a->pci, a->slot, a->r, a->own, a->ack, !hop ? 0 : a->own ? 13 : 7, &u, &shift, &turn);
 		a->wave[hop] = a->base[hop];
@@ -244,7 +282,7 @@ void nr_pucch_begin(struct nr_answer *a, int16_t *room)
 /* Symbol l into its bank: `wave` (two periods of 256 samples at 3.84 MS/s and some, I and Q changed over; NULL: silence), late by `shift` twelfths of a
  * period, turned by `turn` eighths, its middle at hz from the uplink's edge up_khz. */
 struct narrow { uint32_t *const *bank; int32_t up_khz, lo_khz, hz; };
-static void narrow_build(const struct narrow *a, int l, const int16_t *wave, int32_t middle, int shift, int turn, int16_t *room)
+static void narrow_build(const struct narrow *a, int l, const int16_t *wave, int32_t middle, int shift, float turn, int16_t *room)
 {
 	static const int32_t bank_words[3] = {14292, 14280, 11404};	/* NR_FRAME_WORDS, whole vectors */
 	enum { dac = 40000000 };
@@ -266,7 +304,7 @@ static void narrow_build(const struct narrow *a, int l, const int16_t *wave, int
 	/* 2. Its frequency from the LO; the phase is 0 at the symbol's start at the RF, the offset's at the slot's. */
 	const int32_t hz = middle + 1000 * (a->up_khz - a->lo_khz), all = hz + a->hz;
 	const float phase = turns((int64_t)hz * (48 * w + 72 - 125 * body), 1920000000) + turns((int64_t)a->hz * (2 * w + 3), 2 * dac) - turns((int64_t)a->lo_khz * body, 15360) +
-			    0.125f * (float)turn;
+			    0.125f * turn;
 	int16_t fine[32] __attribute__((aligned(16))), four[8] __attribute__((aligned(16)));
 	uint32_t coarse[46];
 	const float step = turns(all, dac / 4);
@@ -281,9 +319,10 @@ static void narrow_build(const struct narrow *a, int l, const int16_t *wave, int
 void nr_pucch_build(const struct nr_answer *a, int l, int16_t *room)
 {
 	const struct narrow to = {a->bank, a->up_khz, a->lo_khz, a->hz};
-	int u, shift, turn;
+	int u, shift;
+	float turn;
 	const int prb = pucch_place(a->s, a->pci, a->slot, a->r, a->own, a->ack, l, &u, &shift, &turn);
-	narrow_build(&to, l, prb < 0 ? NULL : a->wave[part(a->own, l)], 180000 * prb + 90000, shift, turn + 4 * shift, room);	/* tone 0 is the 7th of 12 */
+	narrow_build(&to, l, prb < 0 ? NULL : a->wave[part(a->own, l)], 180000 * prb + 90000, shift, turn + (float)(4 * shift), room);	/* tone 0 is the 7th of 12 */
 }
 
 /* A block of up to 4 the same way: its transform has 256 points instead of 1024, its samples reach the DAC's rate in one step of four. */
@@ -319,10 +358,15 @@ static void small_symbol(void *user, int l, unsigned worker)
 	narrow_build(&m->to, l, base, 180000 * m->p->prb + 7500 * n, 0, 0, x);
 }
 
+bool nr_pusch_fits(const struct nr_pusch *p)
+{
+	return p->tbs && p->tbs <= 2024 && 12 * p->prbs * 2 * (int)sizeof(cplxf) + nr_pusch_bits(p) <= NR_UL_MEM;	/* more bits than the encoder's z of 208 takes */
+}
+
 int nr_msg3_stage(const struct nr_pusch *p, const uint8_t *block, int32_t lo_khz, int32_t up_khz, float hz, uint8_t *mem, size_t counts[3])
 {
 	const float steps = 400.0f / (2.4f * sqrtf(12.0f * (float)p->prbs));	/* of the DAC, a tone */
-	if (!p->tbs || p->tbs > 2024 || p->prbs > NR_MSG3_PRB) return -EINVAL;	/* more bits than the encoder's z of 208 takes */
+	if (!nr_pusch_fits(p)) return -EINVAL;
 	if (p->prbs <= NR_SMALL_PRB) {
 		_Static_assert(4 * NR_PUCCH_BASE + 48 * 13 * NR_SMALL_PRB <= NR_UL_MEM, "the room is enough");
 		static uint32_t *bank[3];	/* the worker goes on with both */
@@ -336,7 +380,7 @@ int nr_msg3_stage(const struct nr_pusch *p, const uint8_t *block, int32_t lo_khz
 		return 0;
 	}
 	static struct msg3 m;	/* both cores go on with it */
-	m = (struct msg3){.p = p, .lo_khz = lo_khz, .first = (up_khz + 180 * p->prb - lo_khz) / 15, .t = (void *)mem, .bits = mem + 2 * sizeof(*m.t)};
+	m = (struct msg3){.p = p, .lo_khz = lo_khz, .first = (up_khz + 180 * p->prb - lo_khz) / 15, .t = (cplxf *)mem, .bits = mem + 24 * p->prbs * (int)sizeof(cplxf)};
 	nr_pusch_encode(p, block, m.bits);
 	return nr_frame_open(msg3_symbol, &m, steps * 64.0f, hz - half_tone_hz, counts);
 }

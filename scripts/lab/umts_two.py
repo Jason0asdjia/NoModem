@@ -6,14 +6,28 @@
 
 It is internet.py for the sending board (so the phones have internet, and what is typed here goes to that board: its start line, a text, "o <number> <from>"
 for a call to a phone, "e" to hang up), and passes the boards' lines on (components/tower/umts/umts_line.h). A call is taken at once: the far end says
-the made-up vowel of call_far.py, now and then a pause. What the phone says is only counted, never kept: its microphone hears the room. Needs the system's
+a made-up vowel, now and then a pause. What the phone says is only counted, never kept: its microphone hears the room. Needs the system's
 speech coder library for a call (Debian, Ubuntu: libopencore-amrnb0). A cell on one board needs internet.py alone."""
 import array, contextlib, ctypes, os, sys, time
 import internet as net
-from call_far import vowel
 
 Serial = net.serial.Serial
 ear, call = None, None
+
+
+def vowel(samples):
+    """Pulses of 100 to 160 Hz and a little noise through a resonance."""
+    noise = pulse = a = b = 0
+    pcm = array.array('h')
+    for at in range(samples):
+        beat = at % 2667
+        loud = beat if beat < 1333 else 2667 - beat
+        noise, pulse = noise * 69069 + 1 & net.M, pulse + 1
+        new = (noise >> 25) - 64
+        if pulse >= 50 + loud // 44: pulse, new = 0, new + 3000
+        a, b = new + int((a * 1690 - b * 922) / 1024), a
+        pcm.append(int(a * loud / 1333))
+    return pcm
 
 
 def voice():

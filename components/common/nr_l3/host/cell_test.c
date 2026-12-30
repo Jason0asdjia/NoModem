@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Phones (nr_ue.c) on one cell (nr_core.c), over a channel that carries one block at a time and loses some: sign-in, packets, texts, pages, several at
- * once, a call; and what must not happen: wrong keys, unknown cards, replays, false cells, broken blocks. The blocks of some runs go to
+ * once; and what must not happen: wrong keys, unknown cards, replays, false cells, broken blocks. The blocks of some runs go to
  * run_<name>.txt for tshark, the keys to run_<name>.keys and .kamf (nas_check.py). Keys: TS 35.208 test set 1 with one byte changed a card; 001-01. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "nr_call.h"
 #include "nr_core.h"
 #include "nr_ue.h"
 #ifdef TOWER_HOST
@@ -30,14 +29,14 @@ static struct s3_softsim_profile sim[most];
 static struct s3_softsim_sequence sequence[most];
 static struct phone {
 	struct nr_ue ue;
-	struct nr_call call;
 	uint16_t crnti;
 	bool on, deaf;			/* on: gets a connection when it needs one; deaf: its radio link is gone */
 	uint32_t again;			/* not before: its next access */
 	unsigned pings, packets, texts;
 	size_t size;
 	uint8_t ip[1600];		/* the last packet that came */
-	char from[24], text[164];
+	char from[24], text[NR_TEXT_LONG];
+	struct nr_inbox box;
 } phones[most];
 static struct phone *const one = phones;
 static unsigned contexts, loss, turn, block_ms;	/* block_ms: from planning a block to its end, and nothing else meanwhile */
@@ -54,14 +53,14 @@ static bool lost(void) { return (unsigned)rand() % 100 < loss; }
 static void ip_in(void *context, const uint8_t *ip, size_t size)
 {
 	struct phone *p = context;
-	if (nr_call_in(&p->call, ip, size, now)) return;
 	memcpy(p->ip, ip, p->size = size);
 	*(ip[9] == 1 && ip[20] == 0 ? &p->pings : &p->packets) += 1;
 }
-static void text_in(void *context, const char *from, const char *text)
+static bool text_in(void *context, const char *from, const char *text)
 {
 	struct phone *p = context;
 	strcpy(p->from, from), strcpy(p->text, text), p->texts++;
+	return true;
 }
 static void console_in(void *context, unsigned who, const char *to, const char *text) { strcpy(console.number, to), strcpy(console.text, text), console.kind++; }
 
@@ -80,7 +79,8 @@ static void begin(unsigned n, unsigned percent)		/* connections, lost blocks */
 		struct nr_ue *u = &phones[i].ue;
 		nr_ue_init(u, &sim[i], &sequence[i]);
 		nr_ue_cell(u, 1, 1, 2);
-		u->ip_in = ip_in, u->text_in = text_in, u->context = &phones[i];
+		u->ip_in = ip_in, u->inbox = &phones[i].box, u->context = &phones[i];
+		phones[i].box.in = text_in, phones[i].box.arg = &phones[i];
 	}
 	for (unsigned i = 0; i < n; i++) {
 		nr_core_init(&cells[i], &net, subs, most);
@@ -314,7 +314,7 @@ static void alone(const char *run, bool cipher)
 	check(pinged && named && one->packets == 2 && one->ip[9] == 1 && one->ip[20] == 3, "ping, the cell's own name; a packet to anywhere else is refused, not forwarded");
 	for (unsigned i = 0; i < 160; i++) longest[i] = "The quick brown fox jumps over 13 lazy dogs @ $5_"[i % 49];
 	longest[160] = '\0';
-	const int a = nr_ue_send_text(u, "+15550100", "Hello from the phone"), b = nr_core_text(cells, "+99910001", "1234", longest);
+	const int a = nr_ue_send_text(u, "+15550100", "Hello from the phone", 0), b = nr_core_text(cells, "+99910001", "1234", longest);
 	wait(1500);
 	check(!a && console.kind == 1 && !strcmp(console.text, "Hello from the phone") && u->text_state == NR_TEXT_REPORT, "a text from the phone to the cell's console: there, and reported so");
 	check(!b && one->texts == 1 && !strcmp(one->from, "1234") && !strcmp(one->text, longest) && !boxes[0].size, "a text of 160 letters to the phone: the same");
@@ -703,7 +703,7 @@ static void refusals(void)
 	while (nr_core_live(cells) && now - t < 3000) step();
 	check(down == 1 && now - t < 400 && cells->state == NR_CORE_OVER && subs[0].registered, "a phone that has vanished: one release after 30 s, no repeats; it stays registered");
 	begin(1, 0);
-	u->no_texts = true;
+	u->inbox = NULL;
 	const bool quiet = sign_in(1) && !subs[0].texts;
 	(void)nr_core_text(cells, "99910001", "1234", "not for you"), subs[0].texts = true, wait(800);
 	check(quiet && !one->texts && boxes[0].size, "a phone that wants no texts does not ask for them; one sent all the same is not acknowledged");
@@ -798,7 +798,7 @@ static void together(void)
 		for (unsigned i = 0; i < 3; i++) send_ping(&phones[i], net.ip), udp(&phones[i], (i + 1) % 3);
 		wait(600);
 	}
-	for (unsigned i = 0; i < 3; i++) sprintf(line, "9991000%u", (i + 1) % 3 + 1), (void)nr_ue_send_text(&phones[i].ue, line, "Hello neighbour");
+	for (unsigned i = 0; i < 3; i++) sprintf(line, "9991000%u", (i + 1) % 3 + 1), (void)nr_ue_send_text(&phones[i].ue, line, "Hello neighbour", 0);
 	wait(1500);
 	bool all = true, texts = true;
 	for (unsigned i = 0; i < 3; i++) {
@@ -807,14 +807,20 @@ static void together(void)
 	}
 	check(closed && all && !bad, "ten pings each, ten packets each to the next phone (only if switched on): every one there");
 	check(texts, "a text from each to the next at the same time: there, with the right number, and reported so");
-	(void)nr_ue_send_text(&one->ue, "15550199", "to the world"), wait(500);
+	(void)nr_ue_send_text(&one->ue, "15550199", "to the world", 0), wait(500);
 	check(one->ue.text_state == NR_TEXT_FAILED, "a text to a number that is neither a card nor the console: refused");
+	char long_one[201];
+	int rc = 0;
+	for (unsigned i = 0; i < 200; i++) long_one[i] = (char)('a' + i % 26);
+	long_one[200] = '\0';
+	for (unsigned part = 0; part < 3 && rc == 0; part++) rc = nr_ue_send_text(&one->ue, "99910003", long_one, part), wait(500);
+	check(rc == -ENOENT && phones[2].texts == 2 && !strcmp(phones[2].text, long_one), "a text of 200 letters to a neighbour: in two parts, there as one");
 	nr_core_release(subs[2].at), wait(300);
-	(void)nr_ue_send_text(&one->ue, "99910003", "Dinner at 7? @home"), wait(20);
+	(void)nr_ue_send_text(&one->ue, "99910003", "Dinner at 7? @home", 0), wait(20);
 	udp(&phones[1], 2);
 	const unsigned ms = until_online(3, 5000);
 	wait(800), udp(&phones[1], 2), wait(300);
-	check(ms > 20 && ms < 2000 && z->texts == 2 && !strcmp(z->text, "Dinner at 7? @home") && z->packets == 11, "one sleeps, a text and a packet come: paged; it gets the text, and the next packet");
+	check(ms > 20 && ms < 2000 && z->texts == 3 && !strcmp(z->text, "Dinner at 7? @home") && z->packets == 11, "one sleeps, a text and a packet come: paged; it gets the text, and the next packet");
 	nr_core_release(subs[2].at), z->deaf = true, wait(300);
 	(void)nr_core_text(cells, "99910003", "1234", "Nobody there"), wait(60000);
 	check(subs[2].pages == NR_CORE_PAGES && boxes[2].size, "no answer: paged 10 times, then no more; the text waits");
@@ -841,68 +847,13 @@ static void together(void)
 			slowest = took > slowest ? took : slowest;
 			for (unsigned i = 0; i < n; i++) send_ping(&phones[i], net.ip);
 			wait(5000);
-			for (unsigned i = 0; i < n; i++) sprintf(line, "9991000%u", (i + 1) % n + 1), (void)nr_ue_send_text(&phones[i].ue, line, "x");
+			for (unsigned i = 0; i < n; i++) sprintf(line, "9991000%u", (i + 1) % n + 1), (void)nr_ue_send_text(&phones[i].ue, line, "x", 0);
 			wait(5000);
 			for (unsigned i = 0; i < n; i++) fail += phones[i].ue.state != NR_UE_ONLINE || (phones[i].pings != 1 && !(seed & 1)) || phones[i].texts != 1;
 		}
 		snprintf(line, sizeof(line), "%2u %% lost blocks: 90 runs with 1 to 3 phones at once, sign-in, ping, text: %u fail; slowest sign-in %u ms", percent, fail, slowest);
 		check(!fail, line);
 	}
-}
-
-/* Speech both ways, each frame with its number and time inside. */
-static int send_call(void *context, const uint8_t *p, size_t size) { return nr_ue_send_ip(&((struct phone *)context)->ue, p, size); }
-static bool dial(void)
-{
-	for (unsigned i = 0; i < 2; i++) phones[i].call.send = send_call, phones[i].call.context = &phones[i], nr_call_init(&phones[i].call);
-	(void)nr_call_dial(&one->call, phones[1].ue.ip, now);
-	for (const uint32_t t = now; now - t < 8000 && phones[1].call.state != NR_CALL_RINGING;) step(), nr_call_tick(&one->call, now);
-	(void)nr_call_answer(&phones[1].call, now);
-	for (const uint32_t t = now; now - t < 3000 && one->call.state != NR_CALL_TALKING;) step(), nr_call_tick(&one->call, now), nr_call_tick(&phones[1].call, now);
-	return one->call.state == NR_CALL_TALKING;
-}
-static void call(void)
-{
-	/* 14 ms: a block alone on the S3 cell; 28 ms: half of the 59 ms a ping takes there, measured. */
-	static const struct { unsigned block, bundle, margin, percent; } t[] = {{14, 4, 4, 0}, {28, 8, 7, 0}, {28, 8, 7, 1}, {28, 8, 7, 5}};
-	enum { frames = 300 * 50 };
-	char line[200];
-	printf("--- a call, 5 minutes each\n");
-	for (unsigned k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
-		unsigned got = 0, wrong = 0, longest = 0, last[2] = {0};
-		uint64_t all = 0;
-		srand(77 + k);
-		begin(2, 0);
-		cells[0].relay = cells[1].relay = true;
-		(void)sign_in(2);
-		for (unsigned i = 0; i < 2; i++) phones[i].call.bundle = (uint8_t)t[k].bundle, phones[i].call.margin = (uint8_t)t[k].margin;
-		block_ms = t[k].block, loss = t[k].percent;
-		const bool up = dial();
-		uint32_t at = now;
-		for (unsigned n = 1; n <= frames; n++, at += NR_CALL_MS) {
-			while ((int32_t)(now - at) < 0) step();
-			for (unsigned i = 0; i < 2; i++) {
-				uint32_t f[NR_CALL_FRAME / 4] = {n, at, i};
-				nr_call_tick(&phones[i].call, now);
-				nr_call_talk(&phones[i].call, (const uint8_t *)f);
-				if (!nr_call_listen(&phones[i].call, (uint8_t *)f)) continue;
-				const unsigned ms = at - f[1] + NR_CALL_MS;
-				wrong += f[2] == i || f[0] <= last[i];
-				last[i] = f[0], got++, all += ms, longest = ms > longest ? ms : longest;
-			}
-		}
-		const double gone = 100.0 * (1.0 - (double)got / (2 * frames));
-		nr_call_end(&phones[1].call);
-		for (unsigned i = 0; i < 30; i++) wait(100), nr_call_tick(&one->call, now);
-		snprintf(line, sizeof(line), "blocks of %u ms, %u %% lost each way, %u frames a packet: mouth to ear %u ms, at most %u; %.1f %% not played; hung up", t[k].block, t[k].percent, t[k].bundle,
-			 (unsigned)(all / (got ? got : 1)), longest, gone);
-		check(up && !wrong && gone < 1.5 + 2.2 * t[k].percent && one->call.state == NR_CALL_IDLE, line);
-	}
-	begin(2, 0);
-	cells[0].relay = cells[1].relay = true;
-	(void)sign_in(2);
-	nr_core_release(subs[1].at), wait(300);
-	check(phones[1].ue.state == NR_UE_IDLE && dial(), "the other phone sleeps: the call pages it, it rings and answers");
 }
 
 int main(void)
@@ -913,8 +864,8 @@ int main(void)
 	internet();
 #endif
 	other_phones();
-	if (all) alone("nea2", true), alone("nea0", false), keys_gone(), false_cell(), refusals(), replays(), together(), call();
-	printf("  a phone %zu bytes, a connection %zu, a card %zu and its box %zu, a call %zu\ncell_test: %s (%d failed)\n", sizeof(struct nr_ue), sizeof(struct nr_core), sizeof(struct nr_sub), sizeof(struct nr_box),
-	       sizeof(struct nr_call), failures ? "FAIL" : "PASS", failures);
+	if (all) alone("nea2", true), alone("nea0", false), keys_gone(), false_cell(), refusals(), replays(), together();
+	printf("  a phone %zu bytes, a connection %zu, a card %zu and its box %zu\ncell_test: %s (%d failed)\n", sizeof(struct nr_ue), sizeof(struct nr_core), sizeof(struct nr_sub), sizeof(struct nr_box),
+	       failures ? "FAIL" : "PASS", failures);
 	return failures != 0;
 }

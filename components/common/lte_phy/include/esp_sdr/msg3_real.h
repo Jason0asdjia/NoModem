@@ -34,7 +34,12 @@ struct esp_sdr_pusch_allocation {
 	 * DMRS. 0 or 1; not with cqi_len. */
 	uint8_t ack_len;
 	bool nack; /* the bit says NACK */
+	bool cut;  /* without its last symbol, which is the cell's sounding's (esp_sdr_srs_cuts) */
 };
+
+/* The cell's pilots for every PUSCH from now on (SIB2). */
+struct esp_sdr_sib2_rach;
+void esp_sdr_pusch_set_cell(const struct esp_sdr_sib2_rach *cell);
 
 int esp_sdr_pusch_block_size(const struct esp_sdr_pusch_allocation *grant);
 /* Prepare one localized, non-hopping PUSCH block with CQI or one HARQ-ACK (no RI); the MAC PDU must match the
@@ -89,6 +94,7 @@ struct esp_sdr_pucch1a_config {
 	uint8_t delta_shift;
 	uint8_t subframe;
 	bool group_hopping;
+	bool cut;	/* the shortened format: without the last symbol */
 };
 
 /* The PRB of config->resource in slots 0 and 1 (no rendering). */

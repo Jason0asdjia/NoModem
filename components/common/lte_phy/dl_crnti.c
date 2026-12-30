@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* C-RNTI downlink: DCI 1A / DCI 2 search and the single-codeword PDSCH (TM2/TM4) on the 10 MHz cell.
+/* C-RNTI downlink: the search for DCI 1A and for the transmission mode's own format (1, 2A or 2), and the single-codeword PDSCH, on the 10 MHz cell.
  * #included at the end of dl_rar.c to share its static helpers; not a translation unit. */
 #ifndef DL_RAR_INTERNAL
 #error "dl_crnti.c is compiled as part of dl_rar.c"
@@ -7,22 +7,29 @@
 
 enum {
 	crnti_1a_bits = CELL_DCI_1A_BITS + 16,
-	/* 50 PRB, 2 ports, FDD: 1 + 17 + 2 + 3 + 1 + 2 x 8 + 3 = 43 (not an ambiguous size, 36.212 5.3.3.1.5). */
-	crnti_2_payload = 1 + 17 + 2 + 3 + 1 + 2 * 8 + 3,
-	crnti_2_bits = crnti_2_payload + 16,
+	crnti_2_bits = 43 + 16,	/* the longest: format 2 */
 	crnti_max_locations = 16 + 6,
 	crnti_store_offset = 12 * 1024, /* CPU1 FFT grid (8 KB) + Viterbi traces */
 	crnti_crs_store = 3 * 2 * NCRS, /* REs k = 3j + PCI % 3 of symbols 4, 7, 11 */
 };
 _Static_assert((int)crnti_1a_bits == (int)dci_bits, "1A shares the existing 43-bit PDCCH path");
-_Static_assert(crnti_2_payload == 43, "DCI 2 size for 50 PRB and 2 ports");
 _Static_assert(NFFT * sizeof(cplxf) + 2 * VIT_TRACE(crnti_2_bits) * sizeof(uint64_t) <= crnti_store_offset,
 	       "workspace prefix");
 
-/* Inverse of the second (0x4f) and first (0x6d) generator modulo x^59 + 1, in the
- * representation of pdcch_exact_codeword(). */
-#define CRNTI_INV_4F_59 0x7c5df8bbf177e2eULL
-#define CRNTI_INV_6D_59 0x5e62a7e83848d96ULL
+uint8_t lte_dl_tm = 2;
+void esp_sdr_dl_set_tm(unsigned tm) { lte_dl_tm = (uint8_t)tm; }
+
+/* The mode's own format at 50 PRB, 2 ports, FDD (36.212 5.3.3.1.2, .5, .5A): its bits (2A: 40, an ambiguous size, and one more), and the inverses
+ * of the first (0x6d) and third (0x57) generator modulo x^(bits + 16) + 1, in the representation of pdcch_exact_codeword(). */
+static const struct crnti_form {
+	uint8_t format, payload;
+	uint64_t inv_6d, inv_57;
+} crnti_forms[] = {
+	{ESP_SDR_DL_DCI_1, 1 + 17 + 13, 0x2365aef3153fULL, 0x7388df9c46fcULL},
+	{ESP_SDR_DL_DCI_2A, 1 + 17 + 6 + 2 * 8 + 1, 0x16bbcc54fd07091ULL, 0x0c149960a4cb052ULL},
+	{ESP_SDR_DL_DCI_2, 1 + 17 + 6 + 2 * 8 + 3, 0x5e62a7e83848d96ULL, 0x46fce237e711bf3ULL},
+};
+static const struct crnti_form *crnti_form(void) { return &crnti_forms[lte_dl_tm == 3 ? 1 : lte_dl_tm == 4 ? 2 : 0]; }
 
 static uint64_t crnti_circular(uint64_t word, uint64_t taps, unsigned n)
 {
@@ -49,13 +56,13 @@ static void crnti_rate_map(uint8_t *map, int nbits)
 	}
 }
 
-/* DCI 2 (59 coded-word bits): the same hard checks and Viterbi as the 43-bit path. */
-static bool dci2_candidate(const float *candidate, int aggregation, const uint8_t *map,
+/* The mode's own format: the same hard checks and Viterbi as the 43-bit path. */
+static bool dci2_candidate(const struct crnti_form *form, const float *candidate, int aggregation, const uint8_t *map,
 			   uint16_t rnti, uint8_t bits[crnti_2_bits], bool exact_only,
 			   uint64_t *trace, const volatile bool *stop)
 {
-	enum { n = crnti_2_bits, coded = 3 * crnti_2_bits };
-	float llr[coded] = {0};
+	const int n = form->payload + 16, coded = 3 * n;
+	float llr[3 * crnti_2_bits] = {0};
 	int index = 0;
 	for (int i = 0; i < aggregation * 72; i++) {
 		llr[map[index]] += candidate[i];
@@ -65,29 +72,28 @@ static bool dci2_candidate(const float *candidate, int aggregation, const uint8_
 	bool exact = true;
 	if (aggregation == 1) {
 		uint64_t first = 0;
-		for (unsigned i = 0; i < n; i++) first |= (uint64_t)(candidate[i] < 0.0f) << (map[i] / 3U);
-		decoded = crnti_circular(first, CRNTI_INV_6D_59, n);
-		uint64_t second = crnti_circular(decoded, 0x4fU, n);
-		for (unsigned i = n; i < 72 && exact; i++) {
+		for (int i = 0; i < n; i++) first |= (uint64_t)(candidate[i] < 0.0f) << (map[i] / 3U);
+		decoded = crnti_circular(first, form->inv_6d, (unsigned)n);
+		uint64_t second = crnti_circular(decoded, 0x4fU, (unsigned)n);
+		for (int i = n; i < 72 && exact; i++) {
 			exact = ((second >> (map[i] / 3U)) & 1U) == (candidate[i] < 0.0f);
 		}
 	} else {
 		uint64_t streams[3] = {0};
-		for (unsigned i = 0; i < n; i++) {
-			for (unsigned s = 0; s < 3; s++) streams[s] |= (uint64_t)(llr[3 * i + s] < 0.0f) << i;
+		for (int i = 0; i < n; i++) {
+			for (int s = 0; s < 3; s++) streams[s] |= (uint64_t)(llr[3 * i + s] < 0.0f) << i;
 		}
-		decoded = crnti_circular(streams[1], CRNTI_INV_4F_59, n);
-		exact = crnti_circular(decoded, 0x6dU, n) == streams[0] &&
-			crnti_circular(decoded, 0x57U, n) == streams[2];
+		decoded = crnti_circular(streams[2], form->inv_57, (unsigned)n);
+		exact = crnti_circular(decoded, 0x6dU, (unsigned)n) == streams[0] && crnti_circular(decoded, 0x4fU, (unsigned)n) == streams[1];
 	}
 	if (exact) {
-		for (unsigned i = 0; i < n; i++) bits[i] = (decoded >> i) & 1U;
+		for (int i = 0; i < n; i++) bits[i] = (decoded >> i) & 1U;
 	} else {
 		if (exact_only) return false;
 		if (!tb_viterbi(llr, n, bits, trace, true, stop)) return false;
 	}
-	unsigned expected = dl_crc16(bits, crnti_2_payload);
-	return (expected ^ dci_field(bits + crnti_2_payload, 16)) == rnti;
+	unsigned expected = dl_crc16(bits, form->payload);
+	return (expected ^ dci_field(bits + form->payload, 16)) == rnti;
 }
 
 static int crnti_transport_block(struct esp_sdr_dl_assignment *a)
@@ -153,17 +159,25 @@ static uint64_t crnti_type1(unsigned field)
 	return mask;
 }
 
-static int crnti_parse_2(const uint8_t *b, struct esp_sdr_dl_assignment *a)
+/* Formats 1, 2A and 2 begin alike. 2A with one block is transmit diversity (36.212 5.3.3.1.5A). */
+static int crnti_parse_2(const uint8_t *b, uint8_t format, struct esp_sdr_dl_assignment *a)
 {
 	unsigned mcs[2] = {dci_field(b + 24, 5), dci_field(b + 32, 5)};
 	unsigned rv[2] = {dci_field(b + 30, 2), dci_field(b + 38, 2)};
 	bool enabled[2] = {!(mcs[0] == 0 && rv[0] == 1), !(mcs[1] == 0 && rv[1] == 1)};
-	unsigned field = dci_field(b + 1, 17), precoding = dci_field(b + 40, 3);
+	unsigned field = dci_field(b + 1, 17), precoding = format == ESP_SDR_DL_DCI_2 ? dci_field(b + 40, 3) : 0;
 	uint64_t mask = b[0] ? crnti_type1(field) : crnti_type0(field);
+	if (format == ESP_SDR_DL_DCI_1) {
+		if (mask == 0) return 0;
+		*a = (struct esp_sdr_dl_assignment){.format = format, .mcs = dci_field(b + 18, 5), .harq_pid = dci_field(b + 23, 3), .ndi = b[26],
+						    .rv = dci_field(b + 27, 2), .tpc = dci_field(b + 29, 2)};
+		crnti_set_prbs(a, mask);
+		return crnti_transport_block(a);
+	}
 	if ((!enabled[0] && !enabled[1]) || mask == 0 || precoding == 7) return 0;
 	unsigned tb = enabled[0] ? 0 : 1;
 	*a = (struct esp_sdr_dl_assignment){
-		.format = ESP_SDR_DL_DCI_2, .tpc = dci_field(b + 18, 2),
+		.format = format, .tpc = dci_field(b + 18, 2),
 		.harq_pid = dci_field(b + 20, 3), .tb = tb, .mcs = mcs[tb],
 		.ndi = b[tb ? 37 : 29], .rv = rv[tb], .precoding = precoding,
 	};
@@ -175,7 +189,7 @@ static int crnti_parse_2(const uint8_t *b, struct esp_sdr_dl_assignment *a)
 }
 
 struct crnti_location {
-	uint8_t cce, aggregation, formats; /* bit 0: 1A size, bit 1: DCI 2 size */
+	uint8_t cce, aggregation, formats; /* bit 0: 1A size, bit 1: the mode's own */
 	float score;
 };
 
@@ -187,6 +201,7 @@ struct crnti_result {
 
 struct crnti_search {
 	const float *soft;
+	const struct crnti_form *form;
 	uint8_t map1a[3 * crnti_1a_bits], map2[3 * crnti_2_bits];
 	uint16_t rnti;
 	struct { uint8_t location, format; } items[2 * crnti_max_locations];
@@ -197,7 +212,7 @@ struct crnti_search {
 	struct crnti_result result[2];
 };
 
-static unsigned crnti_locations(const float *soft, const float *energy, int ncce, uint32_t y,
+static unsigned crnti_locations(const struct crnti_form *form, const float *soft, const float *energy, int ncce, uint32_t y,
 				struct crnti_location *out)
 {
 	static const uint8_t candidates[4] = {6, 6, 2, 2};
@@ -219,7 +234,7 @@ static unsigned crnti_locations(const float *soft, const float *energy, int ncce
 			const float *candidate = soft + cce * 72;
 			float best = 0.5f;
 			for (int f = 0; f < 2; f++) {
-				int coded = 3 * (f ? crnti_2_bits : crnti_1a_bits);
+				int coded = 3 * (f ? form->payload + 16 : crnti_1a_bits);
 				int repeats = aggregation * 72 - coded;
 				if (!(formats & (1U << f)) || repeats < 48) continue;
 				float dot = 0.0f, power = 0.0f;
@@ -245,14 +260,14 @@ static bool crnti_try(struct crnti_search *s, unsigned item, bool exact_only, in
 	const struct crnti_location *where = &s->locations[s->items[item].location];
 	const float *candidate = s->soft + 72 * where->cce;
 	uint8_t bits[crnti_2_bits];
-	bool dci2 = s->items[item].format == ESP_SDR_DL_DCI_2;
-	bool hit = dci2 ? dci2_candidate(candidate, where->aggregation, s->map2, s->rnti, bits,
+	bool dci2 = s->items[item].format != ESP_SDR_DL_DCI_1A;
+	bool hit = dci2 ? dci2_candidate(s->form, candidate, where->aggregation, s->map2, s->rnti, bits,
 					 exact_only, s->trace[core], &s->found) :
 			  pdcch_candidate(candidate, where->aggregation, s->map1a, s->rnti, bits,
 					  exact_only, &s->found);
 	if (!hit) return false;
 	struct crnti_result *r = &s->result[core];
-	r->status = dci2 ? crnti_parse_2(bits, &r->info) : crnti_parse_1a(bits, &r->info);
+	r->status = dci2 ? crnti_parse_2(bits, s->form->format, &r->info) : crnti_parse_1a(bits, &r->info);
 	if (r->status == 0) return false; /* DCI 0 or no PDSCH: keep searching */
 	r->info.cce = where->cce;
 	r->info.aggregation = where->aggregation;
@@ -276,7 +291,7 @@ static void crnti_find_odd(void *arg)
 
 static void crnti_search_run(struct crnti_search *s)
 {
-	/* Candidate order: repetition-confirmed locations first, DCI 2 before 1A. */
+	/* Candidate order: repetition-confirmed locations first, the mode's own format before 1A. */
 	struct crnti_location *loc = s->locations;
 	const unsigned nloc = s->nloc;
 	for (unsigned i = 1; i < nloc; i++) {
@@ -290,7 +305,7 @@ static void crnti_search_run(struct crnti_search *s)
 		for (int f = 1; f >= 0; f--) {
 			if (loc[i].formats & (1U << f)) {
 				s->items[s->count].location = (uint8_t)i;
-				s->items[s->count++].format = f ? ESP_SDR_DL_DCI_2 : ESP_SDR_DL_DCI_1A;
+				s->items[s->count++].format = f ? s->form->format : ESP_SDR_DL_DCI_1A;
 			}
 		}
 	}
@@ -692,8 +707,9 @@ int esp_sdr_dl_crnti_decode(const uint32_t *words, int count, int start, unsigne
 			  (uint64_t *)(ws + NFFT * sizeof(cplxf)) + VIT_TRACE(crnti_2_bits)},
 	};
 	pdcch_rate_map(search->map1a);
-	crnti_rate_map(search->map2, crnti_2_bits);
-	search->nloc = crnti_locations(soft, front->energy, ncce, y, search->locations);
+	search->form = crnti_form();
+	crnti_rate_map(search->map2, search->form->payload + 16);
+	search->nloc = crnti_locations(search->form, soft, front->energy, ncce, y, search->locations);
 	crnti_search_run(search);
 	const struct crnti_result *hit = search->result[0].valid ? &search->result[0] :
 					 search->result[1].valid ? &search->result[1] : NULL;
@@ -758,7 +774,7 @@ int esp_sdr_dl_crnti_decode(const uint32_t *words, int count, int start, unsigne
 	if (!d) return -ENOMEM;
 	*d = (struct crnti_demap){
 		.p = &p, .h0 = h0, .h1 = h1, .modulation = info->modulation,
-		.diversity = info->format == ESP_SDR_DL_DCI_1A || info->precoding == 0,
+		.diversity = info->precoding == 0,
 		.position = 128, .jp = nrows * (24 * info->rv + 2), .E = E, .K_p = K_p,
 		.nrows = nrows, .ndummy = K_p - outlen / 3 > 0 ? K_p - outlen / 3 : 0, .Ncb = Ncb,
 		.wb = wb,

@@ -54,6 +54,7 @@ static struct esp_sdr_pucch1a_config pucch_config(unsigned resource, unsigned su
 	return (struct esp_sdr_pucch1a_config){
 		.pci = LTE20_PCI, .resource = (uint16_t)resource, .subframe = (uint8_t)subframe,
 		.delta_shift = LTE20_DELTA_SHIFT, .cyclic_shifts = 0,
+		.group_hopping = lte20_sib2.group_hopping, .cut = lte20_sib2.srs_ack && esp_sdr_srs_subframe(&lte20_sib2, subframe),
 		/* Cyclic shift and cover do not depend on the PRB: only m moves to pucch_render_m. */
 		.bandwidth_prbs = render ? LTE20_RENDER_PRB : LTE20_NPRB,
 		.cqi_prbs = render ? (uint8_t)(pucch_render_m - resource / pucch_per_prb) : LTE20_NRB_CQI,

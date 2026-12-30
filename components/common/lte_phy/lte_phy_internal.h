@@ -9,6 +9,8 @@
 
 typedef float complex cplxf;
 
+extern uint8_t lte_dl_tm;	/* esp_sdr_dl_set_tm() */
+
 void fft1024_fwd(float *data);
 void fft1024_fwd_sc16(int16_t *data);
 /* Without the reordering: bin k lies at fft_bin(k); fft1024_tones() reads whole rows of them. */

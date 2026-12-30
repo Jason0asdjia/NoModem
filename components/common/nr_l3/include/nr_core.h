@@ -43,7 +43,7 @@ struct nr_core {
 	/* A phone's session "ims" is accepted with this address for its call server, and the network says that it carries voice; its packets go to
 	 * the PC (TOWER_HOST) and nowhere else. NULL, as it comes, or NR_RX_BYTES under NR_RX_TWO: such a session is refused. */
 	const uint8_t *call_server;
-	bool relay;			/* packets go between our own phones, for the test call: not repeated if the radio loses them. false, as it comes: they do not */
+	bool relay;			/* packets go between our own phones: not repeated if the radio loses them. false, as it comes: they do not */
 	/* To read. */
 	uint8_t state, cause;		/* cause: why a phone was refused (5GMM) */
 	uint8_t who;			/* subs[who], from NR_CORE_AUTH on */

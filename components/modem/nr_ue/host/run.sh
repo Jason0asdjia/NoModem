@@ -28,3 +28,10 @@ also="-I$l3/include -I$c/common/sms/include -I$c/common/lte_sec/include -I$ue -I
 # shellcheck disable=SC2086
 cc -O2 -g -w -D_GNU_SOURCE -fno-strict-aliasing -ffunction-sections -Wl,--gc-sections $inc $also $(echo "$src" | sed "s|link_test.c|signin_test.c|") "$o"/top/*.o "$o/stubs.o" -lm -o "$o/signin_test"
 for s in ${*:-20 5}; do "$o/signin_test" "$s" 5; "$o/signin_test" "$s" 5 106; done
+# The phone behind lte_netif, for minutes: hold_test.c.
+echo '#include <stdint.h>
+uint32_t esp_rom_crc32_le(uint32_t, const uint8_t *, uint32_t);' > "$o/esp_rom_crc.h"
+# shellcheck disable=SC2086
+cc -O1 -g -w -D_GNU_SOURCE -DCONFIG_LTE_NETIF_ALLOW_TX=1 -DCONFIG_LTE_NETIF_MTU=576 -DCONFIG_LTE_CELL_DL_MHZ=0 -DCONFIG_LTE_CELL_UL_MHZ=0 -DCONFIG_LTE_BOARD_PRACH_BIAS_HZ=0 -DCONFIG_LTE_BOARD_PUSCH_BIAS_HZ=0 -fno-strict-aliasing -ffunction-sections -Wl,--gc-sections -fsanitize=address,undefined -fno-sanitize-recover=all $inc $also \
+ -I"$ue/include" -I"$c/common/board_xtal/include" -I"$c/../apps/cell_scan/main" "$here/hold_test.c" "$ue/lte_ue_text.c" "$here/../nr_camp.c" "$here/../nr_dci.c" "$here/../nr_look.c" "$gnb/nr_gnb_sib1.c" "$o"/top/*.o "$nr/nr_ul.c" "$nr/nr_dl.c" "$nr/nr_code.c" "$phy/sequence.c" "$phy/crc.c" -lm -o "$o/hold_test"
+"$o/hold_test"

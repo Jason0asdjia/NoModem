@@ -241,8 +241,8 @@ static int run_mode(const char *name, unsigned mask)
 	return fails;
 }
 
-/* A page's subframe 9 as it goes out, through the air (5 dB) into our phone's decoder of common channels. That one knows no P-RNTI,
- * so the same subframe is made for an RA-RNTI and the SI-RNTI: everything but the number is the page's. Then the ordinary one. */
+/* A page's subframe 9 as it goes out, through the air (5 dB) into our phone's decoder of common channels; the same as system information. Then
+ * the ordinary subframe. */
 static int run_page(void)
 {
 	const struct enb_cell c = {.pci = ENB_PCI, .peak = 300};
@@ -264,7 +264,7 @@ static int run_page(void)
 	snr_db = 5;
 	for (int kind = 0; kind < 3; kind++) {
 		page.dl = (struct enb_dl1a){.pci = ENB_PCI, .sf = 9, .g = ENB_PAGE_GRANT};
-		page.dl.g.rnti = kind == 1 ? 0xffff : 2;
+		page.dl.g.rnti = kind == 1 ? 0xffff : 0xfffe;
 		bad += enb_dl1a_pdsch(&page.dl, msg, ENB_PAGE_TBS, work) || enb_live_set(&lv, enb_page_band, &page, work) || enb_stream_ctrl(9, &page.dl.g, work);
 		runs_dense(kind == 2 ? g_own[9] : g_page, dense);
 		if (kind == 2) unstore(dense, (float)lut[ST_Q_PEAK]);
@@ -272,9 +272,8 @@ static int run_page(void)
 		for (seed = 1; seed <= tries; seed++) {
 			capture(RX_WORDS);
 			esp_sdr_dl_set_cfo((float)cfo_hz);
-			const int n = kind == 1 ? esp_sdr_si_from_capture(words, RX_WORDS, START_TOLD, 9, got, sizeof(got))
-						: esp_sdr_rar_from_ra_capture(words, RX_WORDS, START_TOLD, 9, 2, got, sizeof(got));
-			heard[kind] += n >= (int)sizeof(msg) && !memcmp(got, msg, sizeof(msg));
+			const int n = esp_sdr_common_from_capture(words, RX_WORDS, START_TOLD, 9, page.dl.g.rnti, got, sizeof(got));
+			heard[kind] += n >= (int)sizeof(msg) && !memcmp(got, msg, sizeof(msg)) && esp_sdr_paged(got, (size_t)n, (const uint8_t[]){1, 0xc0, 0, 0, 1});
 		}
 	}
 	enb_pbch_live_free(&lv);

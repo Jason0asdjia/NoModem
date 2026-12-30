@@ -715,8 +715,8 @@ static void known_phone(void)
 	bool ok = run(1000, attached) && !tower_text(&net, "99910001", "To a connected phone") && run(1000, texted) && told.n == 1;
 	phone_texts.sent = true, text_ok = -1;
 	uint8_t pdu[S3_LTE_SRB_PDU_BYTES], srb;
-	size_t n = nr_text_write(false, 0, 7, "0", "15550100", "From the phone", phone_texts.cp, sizeof(phone_texts.cp));
-	const int size = s3_lte_srb1_text(&ue.s, phone_texts.cp, n, &srb, pdu, sizeof(pdu));
+	size_t n = nr_text_write(false, 0, 7, "0", "15550100", "From the phone", phone_texts.cp[0], sizeof(phone_texts.cp[0]));
+	const int size = s3_lte_srb1_text(&ue.s, phone_texts.cp[0], n, &srb, pdu, sizeof(pdu));
 	if (size > 0) ue_queue(srb, pdu, (size_t)size);
 	for (unsigned i = 0; i < 100; i++) step();
 	check(ok && text_ok == 1 && console.n == 1 && !strcmp(console.text, "From the phone"), "to the connected phone and from it");

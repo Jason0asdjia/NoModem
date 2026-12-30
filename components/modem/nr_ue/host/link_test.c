@@ -99,7 +99,7 @@ int main(int n, char **v)
 	struct nr_run r;
 	snr = n > 1 ? atof(v[1]) : 20;
 	const int rounds = n > 2 ? atoi(v[2]) : 20, bytes = air_init(NR_GNB_PCI, 52, "999070", sib1);
-	int good[6] = {0};
+	int good[7] = {0};
 	nr_front_init();
 	/* What the MIB says; the SSB's centre lies 10 tones under the carrier's. */
 	struct nr_camp c = {.ssb_khz = NR_GNB_DL_MHZ * 1000 - 150, .pci = gnb.pci, .kssb = gnb.kssb, .coreset0 = nr_gnb_coreset0, .ss0 = 6, .first_pilot = 2};
@@ -139,6 +139,11 @@ int main(int n, char **v)
 		nr_frame_join();
 		hear(mlo, 0, 12 * p.prbs, 0, x, 16380);
 		if (air_hear(1, p.slot, number, early, x, 16380, got) == p.tbs && !memcmp(got, pdu, (size_t)p.tbs / 8)) good[3]++;
+		/* A page, in slot 0 of an odd frame. */
+		uint8_t page[8];
+		for (int i = 0; i < 8; i++) page[i] = (uint8_t)rand();
+		if (air_slot(NR_PG, 0, 0, 0xfffe, 1, page, 8, air) < 0) return printf("no page\n"), 1;
+		if (listen(&c, 0, 0xfffe, NR_PG, &r, out, 576) && r.d.tbs >= 64 && !memcmp(out, page, 8)) good[6]++;
 		/* Msg4 and the answer. */
 		uint8_t m4[40];
 		for (int i = 0; i < 40; i++) m4[i] = (uint8_t)rand();
@@ -154,7 +159,7 @@ int main(int n, char **v)
 		hear(u.lo_khz, 0, 12, 0, x, 16380);
 		if (air_hear(2, u.slot, u.r, early, x, 16380, got) == u.ack) good[5]++;
 	}
-	printf("%g dB, %d rounds: SIB1 %d, preamble %d, response %d, Msg3 %d, Msg4 %d, answer %d; slots late by %.1f to %.1f samples (sent: -0.4 to 1.2); offset wrong by %.0f Hz on the mean, %.0f at most\n", snr, rounds, good[0], good[1], good[2], good[3], good[4], good[5], least, most, sum_hz / looks, worst_hz);
-	for (int i = 0; i < 6; i++) if (good[i] != rounds) return 1;
+	printf("%g dB, %d rounds: SIB1 %d, preamble %d, response %d, Msg3 %d, page %d, Msg4 %d, answer %d; slots late by %.1f to %.1f samples (sent: -0.4 to 1.2); offset wrong by %.0f Hz on the mean, %.0f at most\n", snr, rounds, good[0], good[1], good[2], good[3], good[6], good[4], good[5], least, most, sum_hz / looks, worst_hz);
+	for (int i = 0; i < 7; i++) if (good[i] != rounds) return 1;
 	return 0;
 }

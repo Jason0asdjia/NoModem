@@ -473,6 +473,7 @@ int tower_page(const struct tower_net *net, const struct tower_sub *subs, unsign
 	for (unsigned i = 0; net->ues && net->post.boxes && i < count; i++) {
 		/* The frame: IMSI mod 1024 mod T (TS 36.304 7.1). */
 		if (!waits(net, i) || (strtoull(subs[i].imsi, NULL, 10) - frame) % TOWER_PAGING_CYCLE) continue;
+		if (net->ues[i].pages >= 3U && frame / TOWER_PAGING_CYCLE % 16U) continue;	/* it may be out of reach for a while: then every 5 s */
 		/* PCCH-Message (TS 36.331 6.2.2): Paging with a list of one record: S-TMSI, packet side. */
 		const uint8_t id[5] = {net->mme[2], net->tmsi[0], net->tmsi[1], net->tmsi[2], (uint8_t)(net->tmsi[3] + i)};
 		size_t pos = 0;

@@ -73,7 +73,7 @@ struct lte_event_disconnected {
 };
 
 struct lte_event_text {
-	char from[21], text[161];
+	char from[21], text[481];	/* number or name; UTF-8, the parts of a long one together */
 };
 
 /* Settings */
@@ -146,7 +146,7 @@ esp_err_t lte_netif_start(esp_netif_t *netif);
  * up to ~25 s). Nothing is sent to the network. */
 void lte_netif_stop(esp_netif_t *netif);
 
-/* Send a text message, at most 160 letters, to a number such as "+15550100" (lte_ue_send_text). From any task; returns
+/* Send a text message, at most 459 letters (over 160 in parts), to a number such as "+15550100" (lte_ue_send_text). From any task; returns
  * at once, LTE_EVENT_TEXT_DONE follows. ESP_ERR_INVALID_ARG (too long, or the settings' texts is false),
  * ESP_ERR_INVALID_STATE (the last one is not done). */
 esp_err_t lte_netif_send_text(const char *number, const char *text);

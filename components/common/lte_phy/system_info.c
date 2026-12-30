@@ -93,19 +93,28 @@ int esp_sdr_sib2_parse(const uint8_t *si, size_t size, struct esp_sdr_sib2_rach 
 	rach.rar_window = window < 7 ? window + 2 : 10; /* ra-ResponseWindowSize: 2..8, 10 subframes. */
 	rach.contention_timer = 8 * (rrc_read(&in, 3) + 1);
 	rach.max_msg3_tx = rrc_read(&in, 3) + 1;
-	rrc_read(&in, 7); /* BCCH modification period and paging configuration. */
+	rrc_read(&in, 2); /* BCCH modification period. */
+	rach.paging_cycle = (uint16_t)(32U << rrc_read(&in, 2));
+	rach.paging_nb = (uint16_t)(128U >> rrc_read(&in, 3));
 	rach.root = rrc_read(&in, 10);
 	rach.prach_index = rrc_read(&in, 6);
 	rach.high_speed = rrc_read(&in, 1);
 	rach.zcz = rrc_read(&in, 4);
 	rach.prach_rb = rrc_read(&in, 7);
 	rrc_read(&in, 20); /* PDSCH and basic PUSCH configuration. */
-	rach.pusch_ref_nondefault = rrc_read(&in, 10) != 0;
+	rach.group_hopping = rrc_read(&in, 1);
+	rach.pusch_group = rrc_read(&in, 5);
+	rach.sequence_hopping = rrc_read(&in, 1);
+	rach.pusch_shift = rrc_read(&in, 3);
 	rach.pucch_delta_shift = rrc_read(&in, 2) + 1;
 	rach.pucch_cqi_prbs = rrc_read(&in, 7);
 	rach.pucch_cs = rrc_read(&in, 3);
 	rach.n1pucch = rrc_read(&in, 11);
-	if (rrc_read(&in, 1)) return -ENOTSUP; /* SRS setup. */
+	if (rrc_read(&in, 1)) { /* soundingRS-UL-ConfigCommon setup; srs-MaxUpPts takes no bits */
+		rrc_read(&in, 1);
+		rach.srs = (uint8_t)(0x80U | rrc_read(&in, 7));
+		rach.srs_ack = rrc_read(&in, 1);
+	}
 	rrc_read(&in, 29); /* Common uplink power control. */
 	rach.extended_ul_cp = rrc_read(&in, 1);
 	if (in.truncated || rach.root > 837 || rach.group_a_preambles > preambles ||
@@ -123,6 +132,46 @@ int esp_sdr_sib2_parse(const uint8_t *si, size_t size, struct esp_sdr_sib2_rach 
 	}
 	*out = rach;
 	return 0;
+}
+
+bool esp_sdr_srs_subframe(const struct esp_sdr_sib2_rach *c, unsigned sf)
+{
+	/* Bit n: subframe n; those with a period of 1, 2 or 5 written out. */
+	static const uint16_t at[16] = {0x3ff, 0x155, 0x2aa, 0x021, 0x042, 0x084, 0x108, 0x063, 0x18c, 0x001, 0x002, 0x004, 0x008, 0x15f, 0x17f, 0};
+	return c->srs && (at[c->srs & 15U] >> sf % 10U & 1U);
+}
+
+bool esp_sdr_srs_cuts(const struct esp_sdr_sib2_rach *c, unsigned nprb, unsigned sf, unsigned rb, unsigned n)
+{
+	/* 36.211 5.5.3.2: m_SRS,0 for 41 to 60 and for 81 to 110 blocks, in the middle. */
+	static const uint8_t band[2][8] = {{48, 48, 40, 36, 32, 24, 20, 16}, {96, 96, 80, 72, 64, 60, 48, 48}};
+	const unsigned wide = band[nprb > 60U][c->srs >> 4 & 7U], first = nprb / 2U - wide / 2U;
+	return esp_sdr_srs_subframe(c, sf) && rb < first + wide && rb + n > first;
+}
+
+unsigned esp_sdr_paging_wait(const struct esp_sdr_sib2_rach *c, unsigned id, unsigned sfn, unsigned sf)
+{
+	static const uint8_t places[3][4] = {{9}, {4, 9}, {0, 4, 5, 9}};
+	const unsigned cycle = c->paging_cycle, all = cycle * c->paging_nb / 32U, frames = all < cycle ? all : cycle, some = all < cycle ? 1 : c->paging_nb / 32U;
+	const unsigned at = 10U * (cycle / frames * (id % frames)) + places[some / 2U][id / frames % some];
+	return (at + 10U * cycle - (10U * sfn + sf) % (10U * cycle)) % (10U * cycle);
+}
+
+bool esp_sdr_paged(const uint8_t *pcch, size_t size, const uint8_t tmsi[5])
+{
+	struct rrc_bits in = {.bytes = pcch, .bits = size * 8};
+	if (rrc_read(&in, 1) || !rrc_read(&in, 1)) return false; /* Paging, with a list */
+	rrc_read(&in, 3);
+	for (unsigned left = rrc_read(&in, 4) + 1U; left && !in.truncated; left--) {
+		const bool more = rrc_read(&in, 1), other = rrc_read(&in, 1), imsi = rrc_read(&in, 1);
+		bool same = !imsi;
+		if (more || other) return false; /* later releases' */
+		if (imsi) for (unsigned digits = rrc_read(&in, 4) + 6U; digits; digits--) rrc_read(&in, 4);
+		else for (unsigned i = 0; i < 5; i++) same &= rrc_read(&in, 8) == tmsi[i];
+		rrc_read(&in, 1); /* cn-Domain */
+		if (same && !in.truncated) return true;
+	}
+	return false;
 }
 
 bool esp_sdr_prach_format0_opportunity(unsigned index, unsigned sfn, unsigned subframe)

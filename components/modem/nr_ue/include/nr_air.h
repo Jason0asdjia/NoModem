@@ -15,6 +15,9 @@ struct nr_air {
 	int32_t ppb;		/* the cell's milliseconds are this much longer than the board's */
 	float off;		/* the cell's frequencies are this much higher (a fraction) than the radio's */
 	int fixed, tuned;	/* the slots of the last message and of the last correction of the frequency */
+	float noise_db;		/* the cell's pilots over the noise around them, on the mean */
+	float dbm;		/* a tone of its SSB as it arrives; */
+	float level;		/* the mean level of SIB1's order when that was measured, 0: not yet: later ones tell how it has changed since */
 	float late, seen;	/* the last message against the expected time, samples at 15.36 MS/s; the same of any signal */
 };
 /* The SSB seen: in half frame half of frame sfn, its PSS at t_pss; hz: its frequency less what the radio was asked for.

@@ -10,6 +10,7 @@
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
 
+#include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -24,8 +25,13 @@
 /* The lab's USB console (end of this file, not LTE API): starts its task (core 0, low priority): `version`,
  * `reset`, `softsim load|status|clear`, `link <minutes> [seconds]`. ESP_LOG goes through the same writer from here on. */
 void lab_console_start(void);
-static volatile bool lab_texts;	/* its `texts`, typed before the SIM: ask for text messages too */
-static volatile unsigned lab_minutes, lab_pause = 10; /* the console's `link <minutes> [seconds]`, typed before the SIM: hold a link instead of the steps */
+/* What was typed at it before the SIM: `texts`: ask for text messages, too; `link <minutes> [seconds]`: hold a link instead of the steps. With the
+ * link's counts so far; kept over a crash: the test goes on. */
+static RTC_NOINIT_ATTR struct {
+	bool texts;
+	uint32_t ms, left, pause;	/* the link, what is left of it; s between two lookups */
+	unsigned asked, answered, again, slowest, lost, crashes;
+} lab;
 
 #define HOST	   "example.com"
 #define TRIES	   3
@@ -156,10 +162,13 @@ static bool exchange(esp_netif_t *lte, int type)
 	tx[0] = 0;
 	tx[1] = (uint8_t)query;
 	size_t got = 0, want = tcp ? 2 : 12;
+	unsigned left = tcp ? 0 : TRIES - 1;
 	if (connect(s, (const struct sockaddr *)&to, sizeof(to)) == 0 &&	/* TCP: lwIP gives up after about 18 s */
 	    send(s, tcp ? tx : tx + 2, size, 0) == (ssize_t)size) {
 		while (got < want && got < sizeof(rx)) {
 			const int n = recv(s, rx + got, sizeof(rx) - got, 0);
+			/* UDP: once more from the same socket, so that a late answer to the first one counts, too. */
+			if (n <= 0 && left && ++lab.again && left-- && send(s, tx + 2, size, 0) == (ssize_t)size) continue;
 			if (n <= 0) break;	/* closed, lost, or IO_WAIT_S without data */
 			got += (size_t)n;
 			if (tcp && got >= 2) want = 2U + ((size_t)rx[0] << 8 | rx[1]);
@@ -204,23 +213,26 @@ static void run_after_link_loss(esp_netif_t *lte)
 	(void)run("udp on a new socket after the link loss", lte, try_udp);
 }
 
-/* A lookup over UDP every lab_pause seconds for so many minutes; what came of it. */
-static void keep_link(esp_netif_t *lte, unsigned minutes)
+/* A lookup over UDP every lab.pause seconds; what came of it, crashes included. */
+static void keep_link(esp_netif_t *lte)
 {
-	const uint32_t t0 = now_ms();
-	const unsigned lost = losses;
-	unsigned asked = 0, answered = 0, slowest = 0;
-	while (now_ms() - t0 < minutes * 60000U && wait_for_ip()) {
-		const uint32_t t = now_ms();
-		asked++;
+	uint32_t t = now_ms();
+	while (lab.left && wait_for_ip()) {
+		const uint32_t begun = now_ms();
+		const unsigned lost = losses;
+		lab.asked++;
 		if (try_udp(lte)) {
-			answered++;
-			if (now_ms() - t > slowest) slowest = now_ms() - t;
+			lab.answered++;
+			if (now_ms() - begun > lab.slowest) lab.slowest = now_ms() - begun;
 		}
-		while (now_ms() - t < 1000U * lab_pause) vTaskDelay(pdMS_TO_TICKS(100));
+		while (now_ms() - begun < 1000U * lab.pause) vTaskDelay(pdMS_TO_TICKS(100));
+		lab.lost += losses - lost;
+		const uint32_t took = now_ms() - t;
+		t += took;
+		lab.left -= took < lab.left ? took : lab.left;
 	}
-	ESP_LOGI(TAG, "link: %u s, %u lookups, %u answered, the slowest after %u ms; %u links lost", (unsigned)((now_ms() - t0) / 1000U),
-		 asked, answered, slowest, losses - lost);
+	ESP_LOGI(TAG, "link: %u s, %u lookups, %u answered, the slowest after %u ms, %u asked again; %u links lost, %u crashes",
+		 (unsigned)((lab.ms - lab.left) / 1000U), lab.asked, lab.answered, lab.slowest, lab.again, lab.lost, lab.crashes);
 }
 
 void app_main(void)
@@ -239,11 +251,15 @@ void app_main(void)
 	ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_PPP_GOT_IP, on_event, NULL, NULL));
 	ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_PPP_LOST_IP, on_event, NULL, NULL));
 
+	/* The SIM is still there after a crash only (LTE_NETIF_BACK_AFTER_CRASH). */
+	if (lte_netif_has_sim()) lab.crashes++;
+	else memset(&lab, 0, sizeof(lab));
+
 	/* The SIM: the lab sends it over USB after every reset; a product calls lte_netif_set_sim(&sim) here. */
 	lab_console_start();
 	if (!lte_netif_has_sim()) ESP_LOGI(TAG, "waiting for the SIM (scripts/load_sim.py)");
 	while (!lte_netif_has_sim()) vTaskDelay(pdMS_TO_TICKS(200));
-	config.texts = lab_texts;
+	config.texts = lab.texts;
 	(void)lte_netif_create(&config);	/* the new setting for the start */
 
 	uint32_t t0 = now_ms();
@@ -255,8 +271,8 @@ void app_main(void)
 	ESP_LOGI(TAG, "lte_netif_start returned after %u ms", (unsigned)(now_ms() - t0));
 	const bool ip = wait_for_ip();
 	ESP_LOGI(TAG, "step address: %s after %u ms", ip ? "OK" : "FAIL", (unsigned)(now_ms() - t0));
-	if (lab_minutes) {
-		keep_link(lte, lab_minutes);
+	if (lab.ms) {
+		keep_link(lte);
 	} else {
 		(void)run("lookup", lte, try_lookup);
 		(void)run("udp", lte, try_udp);
@@ -290,16 +306,17 @@ static const char *sim_clear(void)
 	return lte_netif_set_sim(NULL) == ESP_OK ? "SoftSIM profile empty" : "SoftSIM busy: the LTE library runs";
 }
 
-/* link <minutes> [seconds between two lookups], texts: before the SIM is loaded. text <number> <up to six words>: with texts. */
+/* link <minutes> [seconds between two lookups], texts: before the SIM is loaded. text <number> <up to six words>: with texts. crash: does. */
 static bool link_command(char **w, int n)
 {
+	if (n == 1 && strcmp(w[0], "crash") == 0) abort();
 	if (n == 1 && strcmp(w[0], "texts") == 0) {
-		lab_texts = true;
+		lab.texts = true;
 		sdr_console_printf("after the SIM: signs in for text messages, too\n");
 		return true;
 	}
 	if (n >= 3 && strcmp(w[0], "text") == 0) {
-		char text[161] = "";
+		char text[481] = "";
 		for (int i = 2; i < n; i++) {
 			strlcat(text, w[i], sizeof(text));
 			if (i < n - 1) strlcat(text, " ", sizeof(text));
@@ -308,9 +325,9 @@ static bool link_command(char **w, int n)
 		return true;
 	}
 	if (n < 2 || n > 3 || strcmp(w[0], "link") != 0) return false;
-	lab_minutes = (unsigned)atoi(w[1]);
-	if (n == 3) lab_pause = (unsigned)atoi(w[2]);
-	sdr_console_printf("after the SIM: a link of %u minutes, a lookup every %u s\n", lab_minutes, lab_pause);
+	lab.ms = lab.left = 60000U * (unsigned)atoi(w[1]);
+	lab.pause = n == 3 ? (unsigned)atoi(w[2]) : 10;
+	sdr_console_printf("after the SIM: a link of %s minutes, a lookup every %u s\n", w[1], (unsigned)lab.pause);
 	return true;
 }
 

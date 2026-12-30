@@ -14,6 +14,7 @@ struct nr_camp {
 	/* From the SSB, by the caller: its centre, its MIB. */
 	int32_t ssb_khz;
 	int pci, ssb, kssb, coreset0, ss0, first_pilot;	/* ssb: the block's index */
+	bool barred;
 	/* nr_camp_ssb(): the listening set-up (LO near the middle of CORESET 0) and SIB1's place: this slot of 20 (from
 	 * an even frame on), the second look one slot later. */
 	struct nr_dl_slot rx;
@@ -33,13 +34,24 @@ struct nr_own {
 	int region;			/* its first group of 6 blocks, -1: CORESET 0 */
 	int places, every, offset, tries;	/* of the answers' set, 0: SIB1's; the scheduling request: slots, 0: none */
 	struct nr_place place[9];	/* the set, then the scheduling request's */
+	struct nr_periodic { int every, offset; uint8_t before, bits; bool power; uint8_t prb, prbs, symbol, symbols; } report[2];	/* channel reports; every 0: none; so many bits before the value, so many in all; power: the SSB's, else the channel's quality */
 };
+/* What a report says now, its first bit the lowest: noise_db, dbm: struct nr_air's; ssb: the block's index. */
+uint16_t nr_camp_report(const struct nr_periodic *r, float noise_db, float dbm, int ssb);
+/* The power the cell wants, in dBm, if dbm of its SSB arrive; without what its single commands add up to: a preamble after `before` in vain (38.213 7.4), a block
+ * of so many blocks (7.1.1), an answer or request at o, NULL: before any own set-up (7.2.1), a report. d NULL: Msg3. */
+float nr_camp_preamble_dbm(const struct nr_camp *c, int before, float dbm);
+float nr_camp_block_dbm(const struct nr_camp *c, const struct nr_ded *d, int prbs, float dbm);
+float nr_camp_answer_dbm(const struct nr_camp *c, const struct nr_ded *d, const struct nr_place *o, float dbm);
+float nr_camp_report_dbm(const struct nr_camp *c, const struct nr_ded *d, const struct nr_periodic *r, float dbm);
 /* 0, or -1: SIB1's settings go on, which the cell will not like. */
 int nr_camp_own(const struct nr_ded *d, struct nr_own *o);
 /* Where orders come: on 48 blocks from the initial bandwidth part's group of 6 `first` on; -1: on CORESET 0. */
 void nr_camp_region(struct nr_camp *c, int first);
 /* Is slot of frame sfn one for the preamble (format 0, 38.211 table 6.3.3.2-2)? */
 bool nr_camp_prach_here(const struct nr_camp *c, int sfn, int slot);
+/* Is sfn a paging frame of the phone (38.304 7.1)? */
+bool nr_camp_page_here(const struct nr_camp *c, unsigned ue_id, int sfn);
 /* The RNTI of the response to a preamble sent in slot. */
 uint16_t nr_camp_ra_rnti(int slot);
 /* What to add to prach_gen()'s preamble with the LO at up_lo_mhz. */

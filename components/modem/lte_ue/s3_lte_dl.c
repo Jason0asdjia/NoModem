@@ -516,7 +516,11 @@ static void read_rlc_config(struct bit_reader *in, struct s3_lte_drb *drb)
 	drb->rlc_mode = (uint8_t)(S3_LTE_RLC_AM + mode);
 	/* am: UL-AM (t-PollRetransmit, pollPDU, pollByte, maxRetxThreshold), t-Reordering, t-StatusProhibit;
 	 * um-Bi-Directional: two SN field lengths, t-Reordering; um-Uni-Directional-UL / -DL. */
-	static const uint8_t bits[4] = {16 + 5 + 6, 2 + 5, 1, 1 + 5};
+	static const uint8_t bits[4] = {10 + 5 + 6, 2 + 5, 1, 1 + 5};
+	if (mode == 0) {	/* ms5 to ms250 by 5, ms300 to ms500 by 50 */
+		const unsigned t = read_bits(in, 6);
+		drb->t_poll_ms = (uint16_t)(t < 50 ? 5 * (t + 1) : t < 55 ? 50 * (t - 44) : 500);
+	}
 	skip_bits(in, bits[mode]);
 }
 
@@ -608,7 +612,8 @@ static bool read_phys(struct bit_reader *in, struct s3_lte_ded *d)
 			d->cqi = 1;
 			d->cqi_resource = (uint16_t)read_bits(in, 11);
 			d->cqi_pmi_index = (uint16_t)read_bits(in, 10);
-			if (read_bits(in, 1)) skip_bits(in, 2); /* subbandCQI k */
+			d->subband = (uint8_t)read_bits(in, 1);
+			if (d->subband) skip_bits(in, 2); /* k */
 			if (ri) {
 				d->ri = 1;
 				d->ri_index = (uint16_t)read_bits(in, 10);
@@ -617,9 +622,10 @@ static bool read_phys(struct bit_reader *in, struct s3_lte_ded *d)
 		}
 	}
 	if ((f & 0x004U) && read_bits(in, 1)) skip_bits(in, 24); /* soundingRS-UL-ConfigDedicated setup */
-	if ((f & 0x002U) && !read_bits(in, 1)) { /* antennaInfo explicitValue */
+	if (f & 0x002U) d->tm = 2; /* the default for two ports (9.2.4), or explicitValue */
+	if ((f & 0x002U) && !read_bits(in, 1)) {
 		const bool codebook = read_bits(in, 1);
-		skip_bits(in, 3); /* transmissionMode */
+		d->tm = (uint8_t)(read_bits(in, 3) + 1U);
 		if (codebook) skip_bits(in, codebook_bits[read_bits(in, 3)]);
 		if (read_bits(in, 1)) skip_bits(in, 1); /* ue-TransmitAntennaSelection setup */
 	}
@@ -673,12 +679,14 @@ int s3_lte_rrc_radio_resource_config(const uint8_t *rrc, size_t size, size_t bit
 	if (srbs) {
 		unsigned count = read_bits(&in, 1) + 1U;
 		for (unsigned i = 0; i < count && !in.truncated; i++) {
-			struct s3_lte_drb scratch = {0};
+			struct s3_lte_drb srb = {.lcg = 0xff};
 			bool extended = read_bits(&in, 1);
 			bool rlc = read_bits(&in, 1), lc = read_bits(&in, 1);
-			if (read_bits(&in, 1)) out->srb2 = true; /* srb-Identity 2 */
-			if (rlc && !read_bits(&in, 1)) read_rlc_config(&in, &scratch);
-			if (lc && !read_bits(&in, 1)) read_lc_config(&in, &scratch);
+			const bool second = read_bits(&in, 1); /* srb-Identity 2 */
+			if (rlc && !read_bits(&in, 1)) read_rlc_config(&in, &srb);
+			if (lc && !read_bits(&in, 1)) read_lc_config(&in, &srb);
+			out->srb2 |= second;
+			if (!second) out->srb = srb;
 			if (extended) skip_extensions(&in);
 		}
 	}

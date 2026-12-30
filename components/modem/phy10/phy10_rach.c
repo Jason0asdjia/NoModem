@@ -88,7 +88,7 @@ int rach_find_occasion(struct lte_ue *ue, struct rach_options *options, uint64_t
 		if (!ue->knock.fast) ret = rach_knock_sync(ue, options, &frame_cycle);
 	}
 	if (ret != 0) return ret;
-	lte_print(ue, "lte: sync CFO=%d Hz", (int)esp_sdr_dl_get_cfo());
+	lte_print(ue, "lte: sync CFO=%d Hz, receive gain %u", (int)esp_sdr_dl_get_cfo(), ue->rx_gain);
 	const long elapsed = lround((frame_cycle - (int64_t)options->frame_start) / (10.0 * cycles_per_subframe));
 	const unsigned sfn = (options->sfn + elapsed) & 1023U;
 	uint64_t now = sdr_cycles64();
@@ -169,14 +169,15 @@ int rach_apply_system_info(struct lte_ue *ue, struct rach_options *options)
 	const struct esp_sdr_sib2_rach *cfg = &info.rach;
 	/* Any root sequence and unrestricted zone; PRACH configurations 0-15 (format 0). */
 	if (cfg->prach_index > 15 || cfg->high_speed || cfg->extended_ul_cp || cfg->prach_rb > 44 ||
-	    cfg->pusch_ref_nondefault || rach_msg3_retry >= cfg->max_msg3_tx) {
-		lte_print(ue, "rach: SIB2 not supported: PRACH config %u, high speed %u, ext. CP %u, RB %u, PUSCH ref %u, tries %u",
-			  cfg->prach_index, cfg->high_speed, cfg->extended_ul_cp, cfg->prach_rb, cfg->pusch_ref_nondefault, cfg->max_msg3_tx);
+	    rach_msg3_retry >= cfg->max_msg3_tx) {
+		lte_print(ue, "rach: SIB2 not supported: PRACH config %u, high speed %u, ext. CP %u, RB %u, tries %u",
+			  cfg->prach_index, cfg->high_speed, cfg->extended_ul_cp, cfg->prach_rb, cfg->max_msg3_tx);
 		return -ENOTSUP;
 	}
 	options->rapid = MIN(options->rapid, (long)cfg->group_a_preambles - 1);
 	ret = phy10_prach_prepare(ue, cfg->root, cfg->zcz, (unsigned)options->rapid);
 	if (ret != 0) return ret;
+	esp_sdr_pusch_set_cell(cfg);
 	options->common = *cfg;
 	options->prach_rb = cfg->prach_rb;
 	options->frame_start = info.frame_start;

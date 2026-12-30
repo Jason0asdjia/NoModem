@@ -22,10 +22,17 @@ int nr_look_set(struct nr_look *k, const struct nr_ded *d, const struct nr_sib1 
 	if (!k->space || down < 0 || up < 0 || down > NR_WIDE_BITS || up > NR_WIDE_BITS) return -1;
 	k->wide.sizes[0] = down, k->wide.sizes[1] = up == down ? 0 : up;
 	k->sch = (struct nr_sch){.more = d->pdsch.a.pos, .pilots = {d->pdsch.a.id[0], d->pdsch.a.id[1]}, .data = d->pdsch.id};
-	/* Up: pilots and scrambling by the cell's number, one or two additional pilots, no transform precoding. */
+	/* Up: no transform precoding. */
 	const struct nr_dmrs *u = &d->pusch.a, *v = &d->pusch.b;
-	if (u->id[0] >= 0 || v->id[0] >= 0 || d->pusch.id >= 0 || u->pos % 3 == 0 || v->pos % 3 == 0 || (d->pusch.dft < 0 ? s->transform_precoding : d->pusch.dft)) return -1;
+	if (d->pdsch.mcs_table || d->pusch.mcs_table || u->pos > 2 || v->pos > 2 || (d->pusch.dft < 0 ? s->transform_precoding : d->pusch.dft)) return -1;
 	return d->pdsch.a.pos > 2 || d->pdsch.a.type2 || d->pdsch.a.two ? -1 : 0;
+}
+
+void nr_look_plain(struct nr_look *k, const struct nr_ded *d, struct nr_dl_slot *s)
+{
+	k->sch = (struct nr_sch){.more = 2, .pilots = {d->pdsch.a.id[0], d->pdsch.a.id[1]}, .data = d->pdsch.id};
+	s->sch = &k->sch;
+	if (d->pdsch.times) s->times = d->pdsch.time, s->ntimes = d->pdsch.times;
 }
 
 bool nr_look(struct nr_run *r)
@@ -65,8 +72,8 @@ bool nr_look(struct nr_run *r)
 	r->d = (struct nr_dci){.uplink = o->uplink, .ndi = o->ndi, .row = o->row, .cce = f.cce, .cces = f.cces, .prb = o->prb, .prbs = o->prbs, .mcs = o->mcs, .rv = o->rv, .harq = o->harq, .tpc = o->tpc,
 			       .pucch = o->pucch, .k1 = o->k1, .seed = o->seed};
 	if (o->row >= rows) return true;	/* tbs 0 */
-	k->time = t += o->row;
-	r->d.symbol = t->symbol, r->d.symbols = t->symbols, r->d.k0k2 = t->k;
+	t += o->row;
+	r->d.symbol = t->symbol, r->d.symbols = t->symbols;
 	/* Rows 0 and 3 of the ports' table: one layer on port 0, with or without data between the pilots (7.3.1.2.2-1). */
 	if (o->uplink || t->type_b || (t->k && t->k != 0xff) || (o->ports != 0 && o->ports != 3) || o->prbs > narrow) return true;
 	r->d.dense = o->ports == 0;

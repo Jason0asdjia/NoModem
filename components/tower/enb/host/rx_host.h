@@ -19,6 +19,7 @@
 #include "enb_pbch_live.h"
 #include "enb_stream.h"
 #include "esp_sdr/dl_decode.h"
+#include "s3_lte_dl.h"
 #include "esp_sdr/esp_sdr.h"
 
 extern int fails;
@@ -41,7 +42,7 @@ void unstore(const uint8_t nib[ENB_SF_OUT], float peak);
 void overlay(const struct enb_pbch_live *lv, const uint8_t *nib, const int16_t lut[16], int len);
 
 /* ---- the air and the phone's capture: 16 MS/s, 10-bit ADC (peak 400), noise, carrier offset ---- */
-extern double snr_db, cfo_hz, cfo_err_hz;	/* cfo_hz: applied and told to the decoder, cfo_err_hz: not told */
+extern double snr_db, cfo_hz, cfo_err_hz, dc_i;	/* cfo_hz: applied and told to the decoder, cfo_err_hz: not told; dc_i: the receiver's DC, of a peak of 400 */
 extern unsigned seed;
 extern double rx_w0;				/* The subframe's first sample, in capture words */
 #define START_TOLD ((180 * 240 - 2100) * 8 / 125)	/* rach_fft_start on the decoder's 15.36 MS/s grid, for rx_w0 2760 */

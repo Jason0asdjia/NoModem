@@ -18,6 +18,19 @@ menu "LTE network interface"
             top. The default 17 is the S3's maximum; the spare power matters for wider blocks, which spread
             the same power over more PRBs.
 
+    config LTE_NETIF_MTU
+        int "Largest packet up (bytes)"
+        range 80 1500
+        default 576 if LTE_RADIO_5G
+        default 80
+        help
+            4G: two under way must fit the record of what may go again (40 pieces, 8 bit offsets): 80.
+
+    config LTE_NETIF_STACK
+        int "The radio task's stack (bytes)"
+        default 20480 if LTE_RADIO_5G
+        default 16384
+
     config LTE_NETIF_RETRY_FAST
         int "Failed sign-ins in a row before a wait"
         range 1 255
@@ -45,5 +58,14 @@ menu "LTE network interface"
             A peer that does not answer looks the same, so the time doubles with every link in a row
             ended this way. Set 0 for an application that only sends, or that talks to peers that may
             stay silent.
+
+    config LTE_NETIF_BACK_AFTER_CRASH
+        bool "Come back by itself after a crash"
+        depends on LTE_RADIO_4G
+        default y
+        help
+            A copy of the SIM stays in RTC memory while the library runs. After a panic or a watchdog reset, three times in ten
+            minutes at most, it is loaded again and the link goes on. It is wiped when read, at a stop and at every other start.
+            No: the SIM is gone after a crash, too.
 
 endmenu

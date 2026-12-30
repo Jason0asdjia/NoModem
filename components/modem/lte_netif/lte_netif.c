@@ -2,6 +2,7 @@
 /* The LTE link as an L2-less esp_netif + lwIP interface (lte_netif.h) with its own radio task. Transmit (tcpip
  * thread) only queues; the radio task never waits for lwIP while a link runs. */
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -12,6 +13,8 @@
 #include "sdkconfig.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_rtc_time.h"
+#include "esp_system.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "lwip/esp_netif_net_stack.h"
@@ -73,15 +76,18 @@ static struct {
 	uint8_t seen_next;
 	volatile uint32_t queued, taken;	/* packets queued (tcpip thread) and taken by the radio (radio task) */
 	volatile TickType_t taken_at;
-	/* The silent-link watch: packets handed to the link since the last downlink packet. */
-	volatile uint32_t asked;		/* packets the stack gave us (tcpip thread) */
-	volatile TickType_t asked_first;	/* when the first one after a downlink packet came (tcpip thread) */
-	volatile uint32_t asked_at_dl;		/* `asked` at the last downlink packet, or at link up (radio task) */
-	volatile TickType_t dl_at;		/* when that was (radio task) */
-	volatile bool silent;			/* the watch ended the link (radio task) */
-	uint8_t silent_run;			/* links in a row that it ended (radio task) */
+	bool silent;		/* the silent-link watch ended the link (radio task) */
+	uint8_t silent_run;	/* links in a row that it ended */
 	bool made;				/* the last sign-in only made the preamble (radio task) */
 } lte;
+
+static struct {
+	SemaphoreHandle_t up;		/* given by the task when the bring-up has ended */
+	SemaphoreHandle_t wake;		/* given by lte_netif_stop: ends the wait between sign-ins */
+	StaticSemaphore_t up_mem, wake_mem;
+	esp_err_t up_err;
+	lte_ue_t *ue;
+} st;
 
 /* One owner at a time: lte_netif_start's task or a SIM load. */
 static atomic_bool claimed;
@@ -97,9 +103,9 @@ static void release(void)
 }
 
 /* An LTE_EVENT to the default loop, without waiting (dropped when the loop's queue is full). */
-static void post(enum lte_event id, const void *data, size_t size)
+static bool post(enum lte_event id, const void *data, size_t size)
 {
-	(void)esp_event_post(LTE_EVENT, id, data, size, 0);
+	return esp_event_post(LTE_EVENT, id, data, size, 0) == ESP_OK;
 }
 
 /* FNV-1a of the destination and everything after the IP header (ID and checksum change per copy). */
@@ -177,22 +183,17 @@ static void queue_flush(void)
 	xQueueReset(lte.queue);
 	lte.taken = lte.queued;
 	lte.taken_at = 0;
-	lte.asked_at_dl = lte.asked;
-	lte.dl_at = xTaskGetTickCount();
 }
 
-/* Silent-link watch: after silent_packets packets with no downlink packet, the first dead_link_s ago, the link
- * is given up and we sign in again (a new sign-in often works). The wait doubles per link in a row ended this
- * way, so a peer that never answers costs two short links. dead_link_s 0: off. */
-enum { silent_packets = 3 };
+/* Silent-link watch: packets go and nothing comes down (lte_ue_status: silent_s) for dead_link_s: the link is given up and we sign in
+ * again (a new sign-in often works). The wait doubles per link in a row ended this way, so a peer that never answers costs two short
+ * links. dead_link_s 0: off. */
 static bool link_silent(void)
 {
 	const uint32_t wait_s = (uint32_t)lte.config.dead_link_s << (lte.silent_run < 4 ? lte.silent_run : 4);
-	if (!wait_s || lte.asked - lte.asked_at_dl < silent_packets) return false;
-	/* No lock between the threads: a downlink packet's time stands in when asked_first is stale. */
-	const TickType_t first = lte.asked_first, dl = lte.dl_at;
-	const TickType_t since = (int32_t)(first - dl) > 0 ? first : dl;
-	return xTaskGetTickCount() - since >= pdMS_TO_TICKS(1000U * wait_s);
+	struct lte_ue_status now;
+	lte_ue_status(st.ue, &now);
+	return wait_s && now.silent_s >= wait_s;
 }
 
 /* Stack side (lwIP netif) */
@@ -255,8 +256,6 @@ static esp_err_t lte_transmit(void *handle, void *buffer, size_t len)
 		lte.stats.ul_dup++;
 		return ESP_OK;	/* as delivered: the first copy is on its way */
 	}
-	if (lte.asked == lte.asked_at_dl) lte.asked_first = xTaskGetTickCount();	/* the silent-link watch */
-	lte.asked++;
 	out.size = (uint16_t)len;
 	memcpy(out.ip, buffer, len);
 	if (len >= 20) syn_mss(out.ip, len);
@@ -331,8 +330,6 @@ static size_t hold_next_ul(void *arg, uint8_t *buf, size_t capacity)
 static void hold_dl(void *arg, const uint8_t *ip, size_t size)
 {
 	(void)arg;
-	lte.asked_at_dl = lte.asked;	/* the link answers */
-	lte.dl_at = xTaskGetTickCount();
 	lte.silent_run = 0;
 	if (esp_netif_receive(lte.netif, (void *)ip, size, NULL) == ESP_OK) lte.stats.dl++;
 	else lte.stats.dl_drop++;
@@ -347,13 +344,13 @@ static bool hold_keep(void *arg)
 	return false;
 }
 
-static void hold_text_in(void *arg, const char *from, const char *text)
+static bool hold_text_in(void *arg, const char *from, const char *text)
 {
 	(void)arg;
-	struct lte_event_text evt = {0};
-	strlcpy(evt.from, from, sizeof(evt.from));
-	strlcpy(evt.text, text, sizeof(evt.text));
-	post(LTE_EVENT_TEXT, &evt, sizeof(evt));
+	struct lte_event_text *const evt = calloc(1, sizeof(*evt));	/* not on the radio task's stack */
+	const bool ok = evt && strlcpy(evt->from, from, sizeof(evt->from)) && strlcpy(evt->text, text, sizeof(evt->text)) && post(LTE_EVENT_TEXT, evt, sizeof(*evt));
+	free(evt);
+	return ok;
 }
 
 static void hold_text_done(void *arg, bool ok)
@@ -365,6 +362,18 @@ static void hold_text_done(void *arg, bool ok)
 static const struct lte_ue_hold hold = {
 	.up = hold_up, .next_ul = hold_next_ul, .dl = hold_dl, .keep = hold_keep,
 };
+
+/* Was the last reset a crash? Three times in ten minutes, then no more: a crash that comes again at once must not keep the radio on. */
+static bool crashed(void)
+{
+	enum { crash_magic = 0x43525348, crash_max = 3, crash_s = 600 };
+	static RTC_NOINIT_ATTR struct { uint32_t magic, n; uint64_t first; } seen;	/* us of the RTC's clock, which goes on */
+	const esp_reset_reason_t why = esp_reset_reason();
+	const uint64_t now = esp_rtc_get_time_us();
+	if (why != ESP_RST_PANIC && why != ESP_RST_INT_WDT && why != ESP_RST_TASK_WDT && why != ESP_RST_WDT) return seen.magic = 0, false;
+	if (seen.magic != crash_magic || now - seen.first > crash_s * 1000000ULL) seen.magic = crash_magic, seen.n = 0, seen.first = now;
+	return ++seen.n <= crash_max;
+}
 
 /* API */
 
@@ -378,6 +387,7 @@ esp_netif_t *lte_netif_create(const struct lte_netif_config *config)
 		}
 		return lte.netif;
 	}
+	if (s3_softsim_recall(crashed())) ESP_LOGW(TAG, "back after a crash");
 	lte.config = *config;
 	if (!lte.config.tx_queue) lte.config.tx_queue = 4;
 	if (esp_netif_init() != ESP_OK) return NULL;
@@ -460,18 +470,11 @@ static lte_ue_err_t link_once(lte_ue_t *ue, struct lte_event_connecting *count, 
 
 /* The radio task (lte_netif_start) */
 
-/* Core 1 (IDF's tick work, timer task and boot interrupts are on core 0), 16 KB, priority 23. */
+/* Core 1 (IDF's tick work, timer task and boot interrupts are on core 0), priority 23. */
 #define RADIO_CORE  1
-#define RADIO_STACK 16384U
+#define RADIO_STACK CONFIG_LTE_NETIF_STACK
 #define RADIO_PRIO  (SDR_TASK_PRIO_BASE - SDR_TASK_PRIO_RADIO)
 
-static struct {
-	SemaphoreHandle_t up;		/* given by the task when the bring-up has ended */
-	SemaphoreHandle_t wake;		/* given by lte_netif_stop: ends the wait between sign-ins */
-	StaticSemaphore_t up_mem, wake_mem;
-	esp_err_t up_err;
-	lte_ue_t *ue;
-} st;
 
 /* The radio and the LTE library (new settings each start). On the radio task. */
 static esp_err_t bring_up(const struct lte_netif_config *c)
@@ -505,6 +508,9 @@ static void radio_task(void *arg)
 	unsigned refused = 0;
 	struct lte_event_connecting count = {0};
 	post(LTE_EVENT_STARTED, NULL, 0);
+#if CONFIG_LTE_NETIF_BACK_AFTER_CRASH
+	s3_softsim_keep(!lte.stop);
+#endif
 	while (!lte.stop) {
 		struct lte_event_disconnected end;
 		const uint16_t fails = count.fails;
@@ -522,6 +528,7 @@ static void radio_task(void *arg)
 		if (end.retry_in_ms) (void)xSemaphoreTake(st.wake, pdMS_TO_TICKS(end.retry_in_ms));
 	}
 	(void)lte_ue_disconnect(st.ue);	/* transmit gain 0 */
+	s3_softsim_keep(false);
 	release();
 	/* At rest now, so this one may wait for room in the event queue. */
 	(void)esp_event_post(LTE_EVENT, LTE_EVENT_STOPPED, NULL, 0, pdMS_TO_TICKS(1000));
@@ -592,6 +599,7 @@ void lte_netif_stop(esp_netif_t *netif)
 {
 	(void)netif;
 	lte.stop = true;
+	s3_softsim_keep(false);
 	if (st.wake) (void)xSemaphoreGive(st.wake);	/* ends the radio task's wait between sign-ins */
 }
 

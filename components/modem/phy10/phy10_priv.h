@@ -85,16 +85,6 @@ static inline int32_t rach_uplink_offset_cycles(uint32_t ta)
 	return (rach_prach_offset_us + rach_msg3_offset_us) * cycles_per_us - (int32_t)ta * 125;
 }
 
-/* PHICH resource of a PUSCH at rb with DCI 0 field n_dmrs (36.213 9.1.2): group (rb + n_DMRS) mod 7, sequence
- * (rb / 7 + n_DMRS) mod 8. esp_sdr_phich_ack() assumes n_DMRS 0, so pass RB 7 * sequence + group; -1 when that
- * is >= 50 (the decoder refuses it). */
-static inline int setup_phich_rb(unsigned rb, unsigned n_dmrs)
-{
-	unsigned group = (rb + n_dmrs) % 7U, sequence = (rb / 7U + n_dmrs) % 8U;
-	unsigned equivalent = 7U * sequence + group;
-	return equivalent < setup_bandwidth_prbs ? (int)equivalent : -1;
-}
-
 /* The capture start of a control capture for the subframe starting at expected. */
 static inline uint64_t rach_ul_capture_at(uint64_t expected, bool short_capture)
 {

@@ -70,6 +70,7 @@ int rach_send_pucch(const struct rach_options *options, unsigned resource, unsig
 		.pci = (uint16_t)esp_sdr_dl_get_pci(), .resource = resource, .bandwidth_prbs = 50,
 		.cqi_prbs = common->pucch_cqi_prbs, .delta_shift = common->pucch_delta_shift,
 		.cyclic_shifts = common->pucch_cs, .subframe = subframe,
+		.group_hopping = common->group_hopping, .cut = common->srs_ack && esp_sdr_srs_subframe(common, subframe),
 	};
 	size_t counts[3];
 	if ((int32_t)(target - sdr_cycles32()) <= 0) return -ETIME;

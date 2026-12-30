@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* The control region of one 20 MHz subframe: CRS, PCFICH, PHICH, then the PDCCH search (formats 0/1A, and 2 in
+/* The control region of one 20 MHz subframe: CRS, PCFICH, PHICH, then the PDCCH search (formats 0/1A, and the transmission mode's own in
  * the UE space) with tail-biting Viterbi; only candidates whose CCEs all carry power are decoded. */
 #include <errno.h>
 #include <math.h>
@@ -15,8 +15,7 @@
 #include "lte20_priv.h"
 
 enum {
-	dci2_bits = 51,                   /* format 2 at 100 PRB, two ports */
-	dci_max = dci2_bits + 16,
+	dci_max = 51 + 16,                /* the longest: format 2 at 100 PRB, two ports */
 	coded_max = 3 * dci_max,          /* 201 */
 	cce_bits = 72,
 	max_cce = L20_PDCCH_BITS / cce_bits,
@@ -35,6 +34,9 @@ struct lte_regs l20_regs = {.phich = phich_regs, .pdcch = {pdcch_regs, pdcch_reg
 /* DCI 0/1A bits: 28 at 100 PRB, 27 at 75 (none of 36.212's ambiguous sizes). TDD: 3 more (HARQ process 4 bits, not
  * 3, and the 2-bit DAI; reserved for SI-RNTI but sent): 31 and 30, not ambiguous either. */
 #define dci_bits (15 + L20_RIV_BITS + (l20_tdd ? 3 : 0))
+
+/* The bits of the transmission mode's own format at 100 PRB, two ports: 1 (39), 2A (48) or 2 (51); none is an ambiguous size. */
+#define dci2_bits (1 + 25 + (lte_dl_tm == 3 ? 22 : lte_dl_tm == 4 ? 25 : 13))
 
 bool l20_tdd;
 
@@ -450,8 +452,8 @@ static bool parse_1a(const uint8_t *b, uint16_t rnti, struct lte20_dl_grant *g)
 	return mcs_tbs(g);
 }
 
-/* 36.212 5.3.3.1.5 at 100 PRB, FDD, two ports: header, 25 allocation bits, TPC 2, HARQ 3, swap, 2 x (MCS 5, NDI,
- * RV 2), precoding 3. */
+/* 36.212 5.3.3.1.2, .5, .5A at 100 PRB, FDD, two ports: header, 25 allocation bits, then format 1: MCS 5, HARQ 3, NDI, RV 2, TPC 2; 2A and 2: TPC 2,
+ * HARQ 3, swap, 2 x (MCS 5, NDI, RV 2), and only 2: precoding 3. */
 uint8_t lte20_pmi_seen, lte20_pmi_sent;
 
 static bool parse_2(const uint8_t *b, uint16_t rnti, struct lte20_dl_grant *g)
@@ -476,13 +478,21 @@ static bool parse_2(const uint8_t *b, uint16_t rnti, struct lte20_dl_grant *g)
 			if (b[4 + i]) prb_set(g, ((i + shift) / P) * P * P + p * P + (i + shift) % P);
 		}
 	}
-	if (!prb_done(g) || (!on[0] && !on[1])) return false;
+	if (!prb_done(g)) return false;
 	g->rnti = rnti;
+	if (lte_dl_tm != 3 && lte_dl_tm != 4) {
+		g->mcs = (uint8_t)field(b + 26, 5);
+		g->harq = (uint8_t)field(b + 31, 3);
+		g->ndi = b[34];
+		g->rv = (uint8_t)field(b + 35, 2);
+		return mcs_tbs(g);
+	}
+	if (!on[0] && !on[1]) return false;
 	g->harq = (uint8_t)field(b + 28, 3);
 	g->mcs = (uint8_t)field(b + 32 + 8 * tb, 5);
 	g->ndi = b[37 + 8 * tb];
 	g->rv = (uint8_t)field(b + 38 + 8 * tb, 2);
-	g->precoding = (uint8_t)field(b + 48, 3);
+	g->precoding = lte_dl_tm == 4 ? (uint8_t)field(b + 48, 3) : 0U; /* 2A with one block: transmit diversity */
 	if (g->precoding == 5U) g->precoding = (uint8_t)(1U + lte20_pmi_sent);
 	if (g->precoding >= 1U && g->precoding <= 4U) lte20_pmi_seen = (uint8_t)(g->precoding - 1U);
 	g->unsupported = (on[0] && on[1]) || g->precoding > 4U;

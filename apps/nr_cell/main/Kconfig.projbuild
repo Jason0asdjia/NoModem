@@ -32,6 +32,6 @@ menu "nr_cell"
         bool "Packets between the cell's own phones"
         default n
         help
-            For the test call between two of our boards. Lost packets are then not repeated, for any of the phones.
+            Lost packets are then not repeated, for any of the phones.
 
 endmenu

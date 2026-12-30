@@ -87,6 +87,16 @@ static int decode_identity(const struct ss_profile *decoded, struct s3_softsim_p
 
 	if (hex2bin((const char *)decoded->_3F00_7ff0_6f07, IMSI_LEN, imsi, sizeof(imsi)) != sizeof(imsi)) return -EINVAL;
 	if (imsi[0] < 4 || imsi[0] >= sizeof(imsi) || (imsi[1] & 0x7) != 1) return -EINVAL;
+	/* EF.SMSP's centre: on its own, or in the whole record (31.102 4.2.27: 24 bytes of name, the indicators, a destination). */
+	uint8_t center[SMSC_LEN / 2] = {0};
+	if (hex2bin((const char *)decoded->SMSC, SMSC_LEN, center, sizeof(center)) != sizeof(center)) {
+		(void)hex2bin((const char *)decoded->SMSP + 2 * 37, SMSC_LEN, center, sizeof(center));
+	}
+	const bool plus = (center[1] & 0x70) == 0x10;
+	if (center[0] >= 2 && center[0] < sizeof(center)) {
+		profile->center[0] = '+';
+		nr_digits(center + 2, 2U * (center[0] - 1U), profile->center + plus);
+	}
 	size_t imsi_len = imsi[0] * 2 - ((imsi[1] & 8) ? 1 : 2);
 	return decode_bcd_digits(imsi, 3, imsi_len, profile->imsi);
 }

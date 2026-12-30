@@ -11,7 +11,7 @@
 struct nr_connection {
 	struct nr_air *air;
 	struct nr_ue *ue;	/* nr_ue_init() and nr_ue_cell() are the caller's; its context becomes this connection */
-	int gain, msg3_gain;	/* the preamble's step; that of all else */
+	int most;		/* the sender's highest step */
 	/* To read. */
 	uint16_t crnti;
 	int slot;		/* the last one looked at: the milliseconds nr_ue's calls get */
@@ -19,14 +19,17 @@ struct nr_connection {
 	struct {
 		int blocks, repeats, unread;	/* down: new; again; heard but not read */
 		int orders, again, late, odd, reports;	/* up: new; the last block again; not ready in time; not one this phone can send, those of them that want a channel report */
+		int told;			/* channel reports sent */
 		int accesses, asked, requests;	/* tries for a connection; for an order while connected: random accesses, scheduling requests */
 		int up_us, answer_us;		/* the longest from an order's or a block's slot to ready */
 		int error;			/* the last of nr_ue_dl() */
 	} n;
 	/* Inside. */
-	int advance, up_bytes, ordered, held, vain, begged;	/* without an order since: random accesses, scheduling requests */
+	int advance, timed /* when it was last put right */, up_bytes, ordered, held, vain, begged;	/* without an order since: random accesses, scheduling requests */
 	struct nr_own own;
 	uint8_t changes;
+	float up_db, answer_db;	/* what the cell's single power commands have come to: blocks; answers */
+	bool called;		/* the cell has ordered a random access */
 	uint16_t down_ndi, down_any, up_ndi, up_any;	/* bit p: process p, its new-data bit, and whether it had a block at all */
 	uint8_t up_harq;	/* the process of the block in up */
 	bool wide;		/* orders come by the look */
@@ -38,4 +41,7 @@ int nr_connect(struct nr_connection *c, int tries);
 /* The next slot and whatever it asks for. 0; -ECONNRESET: the cell let go (after a refusal it may tell more: go on for a while); -ETIMEDOUT: nothing heard for seconds, no order after an
  * access the cell answered, or 10 it did not: nr_ue_lost(), then nr_connect() again. */
 int nr_connection_step(struct nr_connection *c);
+/* The same for a phone the cell has let go: it sleeps, keeps the cell's time, and listens in its paging frames. 1: called, nr_connect(); -ETIMEDOUT: the
+ * cell is gone. At most some 10 ms. */
+int nr_connection_idle(struct nr_connection *c);
 #endif

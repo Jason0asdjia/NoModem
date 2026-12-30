@@ -14,11 +14,12 @@ struct nr_look {
 	const struct nr_space *space;
 	struct nr_sch sch;
 	int start;			/* the bandwidth part's first block, from point A */
-	struct nr_order order;		/* the last one, and its row of the time list */
-	const struct nr_time *time;
+	struct nr_order order;		/* the last one */
 };
 /* What the connected phone's settings ask for; 0, or -1: not something this phone can do. */
 int nr_look_set(struct nr_look *k, const struct nr_ded *d, const struct nr_sib1 *s);
+/* The orders of nr_dl_control() (DCI 1_0) on a control region of the phone's own: what its settings change for their blocks, into *s. */
+void nr_look_plain(struct nr_look *k, const struct nr_ded *d, struct nr_dl_slot *s);
 /* nr_run's look. s->start and the 40 MS/s words begin at the same moment. */
 bool nr_look(struct nr_run *r);
 #endif

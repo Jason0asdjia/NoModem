@@ -347,40 +347,25 @@ new build folder.
 the line. It takes cards of a test network only (MCC 001 or 999), refuses all others, falls silent when a
 device without one of its cards tries to join, and stops by itself after 30 minutes.
 
-**The phone** has a prompt, `lte>`. `nr` searches for 5G cells as the scanner does. `sib1 2139.85` looks for the cell and reads its
-settings (nothing is sent). `card <IMSI> <K> <OPc>` gives it a test card, and `signin 2139.85 60 8 15` signs in, pings the cell
-once a second for 60 seconds and signs off (8 and 15 are transmit steps that fit our cable).
+**The phone** has a prompt, `lte>`. It is `lte_netif` with the 5G radio, so everything after the sign-in goes through plain sockets:
 
-### The 5G test call
+| Type | What |
+|---|---|
+| `nr`, `sib1 2139.85` | Searches for 5G cells as the scanner does; looks for one cell and reads its settings. Nothing is sent |
+| `card <IMSI> <K> <OPc> 15` | A test card (MCC 001 or 999), here with access class 15: our cell marks itself reserved for its operator, and a phone may come only with a card of that network and class 11 or 15 |
+| `signin [SSB MHz] [step] [PCI]` | Signs in and stays online by itself until `off`. Without a frequency the phone looks where it was the last time, then in all of band n1, and takes the strongest cell that is for its card. It sends as loud as the cell asks, but never above the transmit step (0 to 17; 15, the default, fits our cable) |
+| `ping 60 [host]` | Once a second for 60 seconds, the cell if no host is named |
+| `name example.com`, `get <host>[:port][/path]` | A name lookup; a file by HTTP, with its rate |
+| `text 15550100 Hello` | A text message to the cell's console. Texts that come are shown at any time |
+| `wait 45` | Does nothing for so long: after 30 quiet seconds the cell lets the phone go, and it rests |
+| `off` | Signs off, and says what the link was like |
 
-A call between the S3 phone and a program on the PC, through the S3 cell. The voice is made up: there is no microphone, no
-loudspeaker and no commercial phone in it. The phone codes and decodes speech on the chip while it runs the radio.
+For the internet the PC must have the cell's port: `python3 scripts/lab/internet.py <port of the cell>`. What you type there goes to the
+cell: `t 99910001 Hello` sends a text to the first card's phone, also when it rests.
 
-You need both boards above, with a cable and attenuators between their antenna ports, both on the PC's USB, and on
-the PC Python 3 with `pyserial` and the speech coder's library (Debian, Ubuntu: `sudo apt install libopencore-amrnb0`).
-
-1. Build the phone with the call, in a new build folder: `export NR_PHONE_LAB=1 NR_PHONE_VOICE=1`, then as above. This build
-   downloads the speech coder [opencore-amr](https://sourceforge.net/projects/opencore-amr) once and checks it.
-2. Start the cell with a test card. This one is made up, with the published test keys of 3GPP TS 35.208. From the
-   repository root:
-
-   ```sh
-   CARD="001010000000001 465b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf"
-   LAB_BOARD_MAC=<MAC of the cell> python3 scripts/lab/board.py cmd -t 5 "r $CARD"
-   ```
-
-   `board.py` (Linux only) finds the port by the board's MAC, which is part of the port's name in `/dev/serial/by-id/`, and does
-   not reset the board. The cell answers with a line that ends in `start 0`.
-3. Let the PC take the port, and leave it running: `python3 scripts/lab/call_far.py <port of the cell>`
-4. In a second terminal, let the phone sign in and call for 60 seconds:
-
-   ```sh
-   CARD="001010000000001 465b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf"
-   LAB_BOARD_MAC=<MAC of the phone> python3 scripts/lab/board.py cmd -t 150 "card $CARD" "voice 4" "signin 2139.85 60 8 15"
-   ```
-
-The PC prints `call: taken`, and at the end how many frames came, how many were lost or late, and where it saved what a
-listener would have heard (`.build/calls/`, never part of the repository).
+**A cell that is not ours** (yours to use, in band n1, 10 or 20 MHz wide, 15 kHz): the board must have a device number of its own, see the head of
+`apps/nr_phone/CMakeLists.txt`; load the card with `scripts/load_sim.py` and name the cell: `signin <SSB MHz> <step> <PCI>`. What a
+network refuses is not tried again before the standard allows it. What the phone cannot do yet: [roadmap](roadmap.md#5g-appsnr_cell-appsnr_phone-lab-only).
 
 ## The 3G cell and phone
 
@@ -447,13 +432,14 @@ They need no board and send nothing. Linux, a C compiler with 32-bit support (`g
 | Script | What |
 |---|---|
 | `components/common/lte_sec/host/build.sh run` | Keys and ciphers against published values |
+| `components/common/sms/host/run.sh` | Text messages: alphabets, long ones, copies, memory full |
 | `components/modem/lte_ue/host/srb1_loss_test.sh`, `phone10_sim.sh`, `mhz20_sim.sh` | The 4G phone: lost messages, and whole links in a simulation |
 | `components/tower/core/host/build.sh run`, `inet_test.sh`, `components/tower/enb/host/run.sh` | The 4G cell: sign-in, internet, radio side |
 | `components/common/nr_l3/host/run.sh` | 5G messages, keys, phone and cell against each other |
-| `components/modem/nr_ue/host/run.sh` | The 5G phone's access and sign-in against the cell's code |
+| `components/modem/nr_ue/host/run.sh` | The 5G phone's access and sign-in against the cell's code, then minutes of its life: rest, texts, lost cells |
 | `components/common/umts/host/run.sh` | 3G ciphers against published values, messages, phone and cell against each other |
 | `components/tower/umts/host/run.sh` | The 3G apps themselves, each a process, over a made-up cable |
 
-The checks on GitHub run these. Three more are optional and not run there: `components/common/nr/host/run.sh` needs recordings
-of 5G cells and `components/tower/nr/host/run.sh` srsRAN 4G's source and build (it judges the 5G cell's signals), which are not
-in the repository; `components/tower/core/host/inet_sim.py` tests `internet.py` with a made-up phone and needs `sudo`.
+The checks on GitHub run these. Four more are optional and not run there: `components/common/nr/host/run.sh` needs recordings
+of 5G cells and `components/tower/nr/host/run.sh` srsRAN 4G's source and build (it judges the 5G cell's signals), as does
+`components/modem/lte_ue/host/srsran/run.sh` (the 4G phone's signals, both ways): they are not in the repository; `components/tower/core/host/inet_sim.py` tests `internet.py` with a made-up phone and needs `sudo`.

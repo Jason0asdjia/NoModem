@@ -4,7 +4,7 @@
 #include <errno.h>
 #include <string.h>
 
-enum { ccch48 = 52, crnti = 58, bsr_some = 59, bsr = 61, ta = 61, contention = 62, padding = 63 };	/* logical channel numbers */
+enum { ccch48 = 52, headroom = 57, crnti = 58, bsr_some = 59, bsr = 61, ta = 61, contention = 62, padding = 63 };	/* logical channel numbers */
 enum { mac_i = 4, max_tries = 32, end_ms = 100 };
 
 /* MAC (38.321 6.1.2) */
@@ -468,6 +468,11 @@ int nr_link_tx(struct nr_link *l, uint8_t *mac, size_t size, uint32_t now)
 {
 	const size_t end = l->net ? size : size - 2;	/* the phone's buffer report */
 	size_t at = 0;
+	if (l->headroom_ms && (int32_t)(now - l->headroom_at) >= 0 && end > 12) {	/* 38.321 6.1.3.8, 38.133 chapter 10.1, tables 17.1-1 and 18.1-1 */
+		const int left = l->headroom_db, most = l->most_dbm + 30, index = left < 22 ? left + 33 : 55 + (left - 22) / 2;
+		mac[at++] = headroom, mac[at++] = (uint8_t)(index < 0 ? 0 : index > 63 ? 63 : index), mac[at++] = (uint8_t)(most < 0 ? 0 : most > 63 ? 63 : most);
+		l->headroom_at = now + (l->headroom_ms == 0xffff ? INT32_MAX : l->headroom_ms);
+	}
 	for (unsigned rb = 0; rb < NR_BEARERS; rb++) {
 		struct nr_rb *b = &l->rb[rb];
 		if (!b->cfg.lcid || !b->status || end - at < 5 || now - b->status_at < b->cfg.prohibit_ms) continue;
@@ -580,6 +585,7 @@ void nr_link_reset(struct nr_link *l, bool net)
 	memset(l->rb, 0, sizeof(l->rb));
 	l->tx_used = l->rx_used = l->repeats = 0;
 	l->secure = l->cipher_tx = l->cipher_rx = l->failed = false;
+	l->headroom_ms = 0, l->headroom_at = 0;
 	l->nea = 0;
 	l->net = net;
 }

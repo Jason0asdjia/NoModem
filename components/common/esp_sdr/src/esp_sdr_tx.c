@@ -74,6 +74,15 @@ int esp_sdr_tx_set_gain(int index)
 	return 0;
 }
 
+int esp_sdr_tx_step(int quarters, int most)
+{
+	int step = 0;
+	while (step < most && step < TX_GAIN_INDEX_MAX && tx_ladder[TX_GAIN_INDEX_MAX - step - 1].power <= quarters) step++;
+	return step;
+}
+
+int esp_sdr_tx_power(int step) { return tx_ladder[TX_GAIN_INDEX_MAX - step].power; }
+
 uint32_t esp_sdr_tx_rate_hz(enum esp_sdr_rate rate)
 {
 	switch (rate) {

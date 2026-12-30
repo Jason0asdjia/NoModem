@@ -86,11 +86,15 @@ int lte20_rx_sync(struct lte20_cell *cell)
 		if (esp_sdr_mib_decode(burst.words, (int)burst.count, start, &mib) != 1) continue;
 		cell->nprb = (uint8_t)mib.nprb;
 		/* Extended PHICH duration: lte20_control() reads the PHICH from symbol 0 only. */
+		static unsigned made = UINT32_MAX;	/* the cell of the tables: they take 7 KB of heap to make, and a sync within a link has little */
+		const unsigned key = LTE20_PCI * 4U + (unsigned)mib.phich_res;
+
 		if (mib.nprb != LTE20_NPRB || mib.ports != 2 || mib.phich_ext ||
-		    lte_regs_make(LTE20_PCI, LTE20_NPRB, mib.phich_res, false, &l20_regs) != 0) {
+		    (key != made && lte_regs_make(LTE20_PCI, LTE20_NPRB, mib.phich_res, false, &l20_regs) != 0)) {
 			ret = -ENOTSUP;
 			goto out;
 		}
+		made = key;
 		cell->ref_cycle = expected + (uint64_t)(int64_t)llround((start - nominal) * cycles_per_sample);
 		cell->ref_sf = 0;
 		cell->sfn0 = (uint16_t)mib.sfn;

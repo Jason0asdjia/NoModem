@@ -31,6 +31,7 @@ static struct config {
 	unsigned pin;		/* mhz20: the cell number the phone is pinned to, 0: none */
 	bool hidden;		/* mhz20: the search sees a stronger neighbour with the same PSS root only */
 	unsigned vanish;	/* mhz20: the cell is gone this long (ms) after the first link's start, for good */
+	bool crash;		/* phone10: after three answers the phone starts anew, as after a crash: back without a second attach */
 	bool release;		/* phone10: the cell releases the first link after three answers; then a second link */
 	bool no_order;		/* mhz20: requests go unheard once the timer has run out, and no PDCCH order says so */
 	unsigned slip;		/* mhz20: the cell's clock steps by 5 us this often (ms, +-50 %): out of the phone's reach but for a new sync */
@@ -138,6 +139,7 @@ struct air {	/* what subframe n carried */
 	uint8_t mac[TOWER_CONN_BIG], size, ndi, pid;
 	bool pdsch;
 	bool order;		/* mhz20: a PDCCH order */
+	bool page;		/* its message is in mac */
 	bool rep;		/* mhz20: the block again after a NACK: no size */
 };
 static struct air air[NAIR];
@@ -158,6 +160,7 @@ static uint8_t identity[6], block[TOWER_CONN_BIG];
 static struct {
 	long done;		/* subframes played */
 	double told;		/* the uplink's place at the last decoded block, for the SR's windows (us) */
+	unsigned missed;	/* grants in a row without a block */
 	long rar, msg3, msg4_from, msg4_until, sr_until, grant, last_grant, dl_from, dl_until, ul_ready;
 	uint8_t rx[200], ndi, ul_ndi[8], ul_tx[8];
 	size_t rx_size;
@@ -173,7 +176,7 @@ static struct {
 /* Text messages between the phone's application and the cell's console, one after the other each way, short and long by turns. */
 enum { texts_wanted = 4 };
 static struct nr_box box = {.number = "99910001"};
-static struct { unsigned out, in, asked, console, failed; bool busy; } sms;
+static struct { unsigned out, in, asked, console, failed; bool busy, whole; } sms;
 static const char *letters(unsigned k)
 {
 	static char t[161];
@@ -181,15 +184,34 @@ static const char *letters(unsigned k)
 	t[k % 2 ? 160 : 5] = 0;
 	return t;
 }
+/* At the end a long one from the phone to its own number: in three parts to the cell, and back. */
+static const char *long_text(void)
+{
+	static char t[401];
+	for (unsigned i = 0; i < 400; i++) t[i] = (char)('a' + i % 25);
+	return t;
+}
 /* The next one; or the last one again: its report was lost with a link. */
 static void text_came(unsigned *n, bool right, const char *text)
 {
 	const bool again = *n && !strcmp(text, letters(*n - 1));
+	if (verbose && (!right || (!again && strcmp(text, letters(*n))))) printf("  %9.2f ms text %u: wrong: %.12s\n", now / MS, *n, text);
 	res->broken += !right || (!again && strcmp(text, letters(*n)));
 	*n += !again;
 }
-static void phone_text(void *arg, const char *from, const char *text) { (void)arg; text_came(&sms.in, !strcmp(from, "15550100"), text); }
-static void phone_done(void *arg, bool ok) { (void)arg; sms.busy = false; sms.out += ok; sms.failed += !ok; }
+static bool phone_text(void *arg, const char *from, const char *text)
+{
+	(void)arg;
+	if (!strcmp(from, "+15550100") || !strcmp(from, "15550100")) text_came(&sms.in, true, text);
+	else {
+		if (verbose) printf("  %9.2f ms a text of %zu letters from %s: %.12s\n", now / MS, strlen(text), from, text);
+		const bool whole = !strcmp(text, long_text());
+		res->broken += strcmp(from, "99910001") || (!whole && !sms.failed);	/* one that failed on its way may leave a part */
+		sms.whole |= whole;
+	}
+	return true;
+}
+static void phone_done(void *arg, bool ok) { (void)arg;  if (verbose) printf("  %9.2f ms text done %d\n", now / MS, ok); sms.busy = false; sms.out += ok; sms.failed += !ok; }
 static void console_text(void *arg, unsigned who, const char *to, const char *text) { (void)arg; text_came(&sms.console, !who && !strcmp(to, "15550100"), text); }
 static void texts_set(struct lte_ue_hold *hold)
 {
@@ -206,7 +228,9 @@ static bool texts_go(void)
 	if (!begun) return false;
 	if (sms.asked < texts_wanted && !box.size) sms.asked += tower_text(&net, "99910001", letters(sms.asked)) == 0;
 	if (sms.out < texts_wanted && !sms.busy) sms.busy = lte_ue_send_text("15550100", letters(sms.out)) == LTE_UE_OK;
-	return sms.out == texts_wanted && sms.in == texts_wanted && sms.console == texts_wanted && !box.size;
+	if (sms.out < texts_wanted || sms.in != texts_wanted || sms.console != texts_wanted) return false;
+	if (!sms.whole && !sms.busy && !box.size) sms.busy = lte_ue_send_text("99910001", long_text()) == LTE_UE_OK;
+	return sms.whole && !box.size;
 }
 
 /* enb_sib1.c's, without its encoders. */
@@ -215,11 +239,15 @@ int enb_riv(int n, int rb_start, int len)
 	return len - 1 <= n / 2 ? n * (len - 1) + rb_start : n * (n - len + 1) + n - 1 - rb_start;
 }
 
+static unsigned challenges;	/* answered right */
 static void uplink(long f)
 {
 	uint8_t rnd[16];
 	sdr_random_fill(rnd, sizeof(rnd));
-	if (tower_conn_ul(&conn, (uint32_t)f, c.rx, c.rx_size, rnd) == TOWER_CONN_ATTACHED && !res->attached) {
+	const enum tower_conn_event e = tower_conn_ul(&conn, (uint32_t)f, c.rx, c.rx_size, rnd);
+	challenges += e == TOWER_CONN_RES_OK;
+	if (verbose && e) printf("  %9.2f ms cell event %d\n", now / MS, e);
+	if (e == TOWER_CONN_ATTACHED && !res->attached) {
 		res->attached = true;
 		res->ms = (unsigned)((now - t_start) / MS);
 	}
@@ -268,6 +296,16 @@ static void ta_ul(long n, int got, bool ok)
 static void cell_ul(long n, int got);
 static void cell_dl(long n, struct air *a);
 
+static bool let_gone(void);	/* mhz20: the cell dropped the connection without its core */
+/* The cell's call for a phone with a text waiting, in its frame of each 32 (enb_m4.c, page()). */
+static void page_dl(long n, struct air *a)
+{
+	if (n % 10 != 9 || (tower_conn_live(&conn) && !let_gone()) || !cfg.texts) return;
+	if (n / 10 % 3000 == 0) known.pages = 0;	/* after half a minute once more, as a message centre does */
+	a->page = tower_page(&net, &sub, 1, (uint32_t)(n / 10 % 1024), a->mac) == 0;
+	if (verbose && a->page) printf("  %9.2f ms cell: a page\n", now / MS);
+}
+
 /* A subframe's downlink is settled when it starts, its uplink when it is over. */
 static void play(void)
 {
@@ -278,6 +316,7 @@ static void play(void)
 		air[(n + 5) % NAIR].phich = NO;
 		*a = (struct air){.phich = a->phich, .phich_rb = a->phich_rb};
 		cell_dl(n, a);
+		page_dl(n, a);
 	}
 }
 
@@ -405,6 +444,10 @@ int esp_sdr_dl_track_cfo(const uint32_t *w, int n, int start, int sf, float *coh
 /* The cell's number, which the phone must find: every encoder and the sync need the right one. */
 static int pci = -1;
 void esp_sdr_dl_set_pci(int n) { pci = n; }
+void esp_sdr_dl_set_tm(unsigned tm) { (void)tm; }
+void esp_sdr_pusch_set_cell(const struct esp_sdr_sib2_rach *cell) { (void)cell; }
+unsigned cell_phich_groups = 7;
+float esp_sdr_dl_level(void) { return 40; }
 int esp_sdr_dl_get_pci(void) { return pci; }
 int esp_sdr_dl_find_pci(const uint32_t *w, int n)
 {
@@ -419,7 +462,7 @@ int esp_sdr_cell_regs_build(int n, int res, bool ext) { return n == cell_pci && 
 
 static unsigned sfn_of(const uint32_t *w, int start)
 {
-	return cfg.tower ? 0 : (unsigned)(sf_at(caps[w[0] & 255U].t0 + LAT + start * 15.625) / 10 % 1024);
+	return (unsigned)(sf_at(caps[w[0] & 255U].t0 + LAT + start * 15.625) / 10 % 1024);
 }
 int esp_sdr_mib_decode(const uint32_t *w, int n, int start, struct esp_sdr_mib *mib)
 {

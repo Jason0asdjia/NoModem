@@ -201,6 +201,7 @@ struct s3_lte_drb {
 	uint8_t rlc_mode;	/* enum s3_lte_rlc_mode */
 	uint8_t pdcp_sn_bits;	/* 12 for AM, 7 or 12 for UM */
 	uint8_t lcg;
+	uint16_t t_poll_ms;	/* AM: t-PollRetransmit */
 };
 
 /* The SR and periodic CQI/RI of a physicalConfigDedicated (TS 36.331 6.3.2; 36.213 tables 10.1.5-1, 7.2.2-1A/1B);
@@ -212,6 +213,8 @@ struct s3_lte_ded {
 	uint16_t sr_resource;	/* n(1)PUCCH,SRI */
 	uint16_t cqi_resource, cqi_pmi_index, ri_index;
 	uint8_t aperiodic;	/* cqi-ReportModeAperiodic + 1, 0 not in it */
+	uint8_t subband;	/* cqi-FormatIndicatorPeriodic is subbandCQI */
+	uint8_t tm;		/* transmission mode, 0 not in it */
 	uint16_t beta;		/* PUSCH beta offsets (ACK, RI, CQI; 4 bits each), 0 not in it */
 };
 
@@ -220,7 +223,7 @@ struct s3_lte_rrc_rrcd {
 	uint8_t drbs;		/* drb-ToAddModList entries */
 	/* 8 drb-ToReleaseList, 4 mac-MainConfig, 2 sps-Config, 1 physicalConfigDedicated */
 	uint8_t present;
-	struct s3_lte_drb drb;
+	struct s3_lte_drb drb, srb;	/* srb: SRB1's lcg and t_poll_ms, if explicit */
 	struct s3_lte_ded ded;	/* ded.n 1: physicalConfigDedicated read */
 };
 
@@ -228,6 +231,11 @@ struct s3_lte_rrc_rrcd {
  * Returns 0, -ENOTSUP or -EBADMSG. */
 int s3_lte_rrc_radio_resource_config(const uint8_t *rrc, size_t size, size_t bit,
 				     struct s3_lte_rrc_rrcd *out);
+
+/* 1: *sr is the RRCConnectionSetup of a Msg4 for this request; 0: another phone's, or broken; -ECONNREFUSED: an RRCConnectionReject; -ENODATA: ours, but
+ * its message comes in a block of its own (sr->ours, false at first, stays for the next call); else -errno. */
+struct esp_sdr_rrc_setup_sr;
+int s3_lte_msg4_setup(const uint8_t *pdu, size_t size, const uint8_t *request, struct esp_sdr_rrc_setup_sr *sr);
 
 /* RRC UL-DCCH */
 

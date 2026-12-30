@@ -11,7 +11,7 @@ ROOTS = {'SETUP': 'RRCSetup-IEs', 'SETUP_COMPLETE': 'RRCSetupComplete-IEs', 'SMC
 STOP = {'RRCSetup-IEs': 'masterCellGroup', 'RRCSetupComplete-IEs': 'ng-5G-S-TMSI-Value', 'SecurityModeCommand-IEs': 'securityConfigSMC',  # the last field read
         'RRCReconfiguration-v1530-IEs': 'dedicatedNAS-MessageList', 'UECapabilityEnquiry-IEs': 'ue-CapabilityRAT-RequestList',
         'DLInformationTransfer-IEs': 'dedicatedNAS-Message', 'ULInformationTransfer-IEs': 'dedicatedNAS-Message', 'RRCRelease-IEs': 'suspendConfig',
-        'CellGroupConfig': 'spCellConfig', 'SpCellConfig': 'spCellConfigDedicated', 'ServingCellConfig': 'csi-MeasConfig', 'CSI-MeasConfig': 'reportTriggerSize', 'Paging': 'pagingRecordList', 'SIB1': 'servingCellConfigCommon', 'ServingCellConfigCommonSIB': 'tdd-UL-DL-ConfigurationCommon'}
+        'CellGroupConfig': 'spCellConfig', 'SpCellConfig': 'spCellConfigDedicated', 'ServingCellConfig': 'csi-MeasConfig', 'CSI-MeasConfig': 'reportTriggerSize', 'Paging': 'pagingRecordList', 'SIB1': 'servingCellConfigCommon', 'ServingCellConfigCommonSIB': 'ss-PBCH-BlockPower'}
 if '--all' in sys.argv:  # as far as srsRAN's Release 15 goes
     STOP = {'RRCSetup-IEs': 'lateNonCriticalExtension', 'RRCSetupComplete-IEs': 'lateNonCriticalExtension', 'DLInformationTransfer-IEs': 'lateNonCriticalExtension',
             'ULInformationTransfer-IEs': 'lateNonCriticalExtension', 'RRCReconfiguration-v1560-IEs': 'sk-Counter', 'RRCRelease-v1540-IEs': 'waitTime'}
@@ -63,7 +63,10 @@ SchedulingRequestResourceConfig.periodicityAndOffset.*=SR_OFFSET SchedulingReque
 PUCCH-Config.schedulingRequestResourceToAddModList[]=SR PUCCH-Config.schedulingRequestResourceToReleaseList[]=SR_GONE PUCCH-Config.dl-DataToUL-ACK=K1
 PUCCH-Config.dl-DataToUL-ACK[]=K1_ONE BWP-UplinkDedicated.srs-Config=SRS SRS-Config.srs-ResourceSetToAddModList[]=SRS_SET
 SRS-ResourceSet.srs-ResourceIdList[]=SRS_ONE SRS-ResourceSet.usage=SRS_USAGE SRS-Resource.nrofSRS-Ports=SRS_PORTS
-CSI-MeasConfig.reportTriggerSize=CSI_REQUEST
+CSI-MeasConfig.reportTriggerSize=CSI_REQUEST TAG.timeAlignmentTimer=TIMING PHR-Config.phr-PeriodicTimer=HEADROOM ServingCellConfig.csi-MeasConfig=CSI CSI-RS-ResourceMapping.nrofPorts=CSI_PORTS CSI-SSB-ResourceSet.csi-SSB-ResourceList=CSI_SSBS
+CSI-ReportConfig.reportConfigId=R_ID CSI-ReportConfig.reportConfigType=R_TYPE CSI-ReportConfig.reportConfigType.periodic.reportSlotConfig=R_EVERY CSI-ReportPeriodicityAndOffset.*=R_OFFSET
+PUCCH-CSI-Resource.pucch-Resource=R_PLACE CSI-ReportConfig.reportQuantity=R_WHAT CodebookConfig.codebookType.type1.subType.typeI-SinglePanel.typeI-SinglePanel-ri-Restriction=R_RANKS
+PUCCH-format2.nrofPRBs=P_BLOCKS PUCCH-format2.nrofSymbols=P_SYMBOLS0 PUCCH-format2.startingSymbolIndex=P_START
 PDSCH-Config.mcs-Table=D_MCS PUSCH-Config.mcs-Table=U_MCS PUSCH-Config.dataScramblingIdentityPUSCH=U_ID PDSCH-Config.prb-BundlingType.staticBundling.bundleSize=D_BUNDLE BetaOffsets.betaOffsetACK-Index1=U_BETA0 BetaOffsets.betaOffsetACK-Index2=U_BETA1 BetaOffsets.betaOffsetACK-Index3=U_BETA2
 BetaOffsets.betaOffsetCSI-Part1-Index1=U_BETA3 BetaOffsets.betaOffsetCSI-Part1-Index2=U_BETA4 BetaOffsets.betaOffsetCSI-Part2-Index1=U_BETA5 BetaOffsets.betaOffsetCSI-Part2-Index2=U_BETA6
  PagingUE-Identity.ng-5G-S-TMSI=PAGED
@@ -76,7 +79,12 @@ RACH-ConfigGeneric.prach-ConfigurationIndex=SIB_PRACH RACH-ConfigGeneric.msg1-FD
 RACH-ConfigGeneric.ra-ResponseWindow=SIB_WINDOW RACH-ConfigCommon.totalNumberOfRA-Preambles=SIB_PREAMBLES RACH-ConfigCommon.ssb-perRACH-OccasionAndCB-PreamblesPerSSB=SIB_SSBS
 RACH-ConfigCommon.ssb-perRACH-OccasionAndCB-PreamblesPerSSB.one=SIB_CB RACH-ConfigCommon.ra-ContentionResolutionTimer=SIB_CONTENTION RACH-ConfigCommon.prach-RootSequenceIndex=SIB_SHORT
 RACH-ConfigCommon.prach-RootSequenceIndex.l839=SIB_ROOT RACH-ConfigCommon.restrictedSetConfig=SIB_FDM RACH-ConfigCommon.msg3-transformPrecoder=SIB_DFT PUCCH-ConfigCommon.pucch-ResourceCommon=SIB_PUCCH
-PUCCH-ConfigCommon.pucch-GroupHopping=SIB_HOPPING PUCCH-ConfigCommon.hoppingId=SIB_HOP_ID BWP-DownlinkCommon.pdcch-ConfigCommon=SIB_PDCCH PDCCH-ConfigCommon.commonControlResourceSet=SIB_BAD'''
+PUCCH-ConfigCommon.pucch-GroupHopping=SIB_HOPPING PUCCH-ConfigCommon.hoppingId=SIB_HOP_ID BWP-DownlinkCommon.pdcch-ConfigCommon=SIB_PDCCH PDCCH-ConfigCommon.commonControlResourceSet=SIB_BAD
+CellAccessRelatedInfo.cellReservedForOtherUse=SIB_OTHER ServingCellConfigCommonSIB.ss-PBCH-BlockPower=SIB_SSB_DBM RACH-ConfigGeneric.preambleReceivedTargetPower=SIB_PREAMBLE_DBM RACH-ConfigGeneric.powerRampingStep=SIB_RAMP RACH-ConfigGeneric.preambleTransMax=SIB_TRIES
+FrequencyInfoUL-SIB.p-Max=SIB_MOST PUCCH-ConfigCommon.p0-nominal=SIB_ANSWER_DBM PhysicalCellGroupConfig.p-NR-FR1=MOST
+PUCCH-PowerControl.deltaF-PUCCH-f0=P_DB0 PUCCH-PowerControl.deltaF-PUCCH-f1=P_DB1 PUCCH-PowerControl.deltaF-PUCCH-f2=P_DB2 PUCCH-PowerControl.p0-Set=P_POWER P0-PUCCH.p0-PUCCH-Value=P_P0
+PUSCH-ConfigCommon.msg3-DeltaPreamble=SIB_MSG3_DB PUSCH-ConfigCommon.p0-NominalWithGrant=SIB_GRANT_DBM P0-PUSCH-AlphaSet.p0=U_P0 P0-PUSCH-AlphaSet.alpha=U_ALPHA PUSCH-PowerControl.p0-AlphaSets=U_POWER
+PCCH-Config.defaultPagingCycle=SIB_PAGE_CYCLE PCCH-Config.nAndPagingFrameOffset=SIB_PAGE_FRAMES PCCH-Config.nAndPagingFrameOffset.*=SIB_PAGE_OFFSET'''
 TAGS = dict(t.split('=') for t in TAGS.split())
 
 text = re.sub(r'^.*(ETSI$|3GPP TS 38\.331 version).*$', '', open(sys.argv[1]).read().replace('\f', '\n'), flags=re.M)
@@ -199,7 +207,7 @@ print('/* SPDX-License-Identifier: AGPL-3.0-or-later */\n/* Generated by host/as
 print('enum {\n\t' + ',\n\t'.join(', '.join('NR_T_' + n for n in names[i:i + 8]) for i in range(0, len(names), 8)).replace('NR_T_BEARER,', 'NR_T_BEARER = 1,', 1) + ',\n};')
 print('enum {\n\t' + ',\n\t'.join('NR_ASN_%s = %d' % (k, v) for k, v in roots.items()) + ',\n};')
 print('#ifdef NR_ASN_TABLE\nstatic const uint16_t nr_asn[%d] = {' % len(table))
-out = [str(names.index(w) + 1) if isinstance(w, str) else str(w) for w in table]
+out = ['%#x' % (names.index(w) + 1 if isinstance(w, str) else w) for w in table]
 line = ''
 for w in out:
     if len(line) + len(w) > 138: print('\t' + line.rstrip()); line = ''

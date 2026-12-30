@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Preamble, response, Msg3, Msg4 and its answer (nr_access.h): 38.213 8, 38.321 5.1. */
 #include "sdkconfig.h"
-#if CONFIG_NR_PHONE_ALLOW_TX
+#if CONFIG_LTE_NETIF_ALLOW_TX
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -114,6 +114,17 @@ void nr_answer_for(const struct nr_air *l)
 	for (unsigned int b = 0; b < 3; b++) nr_radio_answer.bank[b] = esp_sdr_rx_ring_bank(b);
 }
 
+float nr_send_most(const struct nr_air *l, const struct nr_ded *d, int most)
+{
+	const float a = (float)esp_sdr_tx_power(most) / 4.0f, b = (float)l->camp.sib.most_dbm;
+	return fminf(fminf(a, b), d ? (float)d->most_dbm : b);
+}
+
+void nr_send_with(const struct nr_air *l, const struct nr_ded *d, int most, float dbm)
+{
+	(void)esp_sdr_tx_set_gain(esp_sdr_tx_step((int)lroundf(4.0f * fminf(dbm, nr_send_most(l, d, most))), most));
+}
+
 static int send_preamble(const struct nr_air *l, int n)
 {
 	static const size_t chunk[3] = {16380, 16380, PRACH_GEN_WORDS - 2 * 16380}, hole[2] = {14, 14};
@@ -148,7 +159,7 @@ void nr_access(struct nr_air *l, struct nr_access *a)
 	if (wide(l)) (void)esp_sdr_set_freq((uint32_t)(up - aside)), (void)esp_sdr_set_freq((uint32_t)(up + aside));
 	(void)esp_sdr_set_freq((uint32_t)up);
 	(void)esp_sdr_set_freq((uint32_t)l->camp.rx.lo_khz / 1000U);
-	if ((a->error = esp_sdr_tx_set_gain(a->gain)) != 0) return;
+	nr_send_with(l, NULL, a->most, nr_camp_preamble_dbm(&l->camp, a->before, l->dbm));
 	nr_radio_warm(s);
 	int n = nr_air_next(l, 40000);
 	while (!nr_camp_prach_here(&l->camp, (l->sfn0 + n / 10) % 1024, n % 10)) n++;
@@ -179,7 +190,9 @@ void nr_access(struct nr_air *l, struct nr_access *a)
 	if ((a->error = a->fill(a->context, block, (size_t)a->msg3.tbs / 8)) < 0) return;
 	const int mhz = nr_send_lo(l, &a->msg3);
 	if ((a->error = nr_radio_msg3(&a->msg3, block, 1000 * mhz, l->camp.up_khz, nr_air_up_hz(l, mhz), counts)) != 0) return;
-	(void)esp_sdr_tx_set_gain(a->msg3_gain);
+	const float msg3 = nr_camp_block_dbm(&l->camp, NULL, a->msg3.prbs, l->dbm);
+	a->more_db = fminf(fmaxf(0, nr_send_most(l, NULL, a->most) - msg3), (float)(a->before * s->ramp_db)) + (float)(2 * a->rar.tpc - 6);	/* 38.213 table 8.2-2 */
+	nr_send_with(l, NULL, a->most, msg3 + a->more_db);
 	if ((a->error = nr_send(l, mhz, counts, nr_send_cycle(l, n, a->rar.advance))) != 0) return;
 	reached(a, NR_AT_MSG3);
 	if (a->connected) return;
@@ -189,6 +202,7 @@ void nr_access(struct nr_air *l, struct nr_access *a)
 	enum { quiet = 40 };
 	static const size_t whole[3] = NR_FRAME_WORDS;
 	nr_answer_for(l);
+	nr_send_with(l, NULL, a->most, nr_camp_answer_dbm(&l->camp, NULL, NULL, l->dbm) + a->more_db);
 	memset(nr_radio_soft, 0, NR_SOFT);
 	int tbs = 0, last = n + s->contention_sf;
 	for (m = n + 1; m <= last; m++) {

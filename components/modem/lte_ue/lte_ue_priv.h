@@ -87,9 +87,11 @@ struct lte_ue {
 		uint8_t at, misses;
 	} rar;
 	uint8_t msg4_at;
+	uint8_t rx_gain;	/* 10 MHz: set at each sync */
+	bool msg4_ours;	/* this access: esp_sdr_rrc_setup_sr.ours */
 	struct {
 		struct esp_sdr_ul_grant grant;
-		uint8_t subframe, left, turn;
+		uint8_t subframe, left;
 	} raster;
 	/* Per sign-in: new RACHes after the first, and whether the last try ended dead. */
 	struct {
@@ -374,7 +376,8 @@ SDR_NOINLINE void rach_dl_session(struct lte_ue *ue, struct rach_setup_uplink *s
 /* The 20 MHz phone (lte_ue_20.c, lte_ue_20_find.c; built with LTE_CELL_20MHZ). ue20_sign_in: one sign-in and its link, the
  * facts for the outcome in ue->facts; khz 0: the cell of ue20_cell(). Returns 0 once the session ran, else -errno. */
 int ue20_sign_in(struct lte_ue *ue, int32_t khz, unsigned pci);
-void ue20_rest(void);	/* called often between two links */
+/* Called often between two links: keeps the cell's clock and listens to its pages (id: IMSI mod 1024). True: it calls us. */
+bool ue20_rest(unsigned id, const uint8_t tmsi[5]);
 /* The found cell whose turn it is (kHz), 0: none yet (one look per call). Then how it went: a link, or never one. */
 int32_t ue20_cell(void);
 void ue20_cell_done(bool good, bool never);
@@ -393,6 +396,7 @@ struct s3_lte_system_info {
 };
 
 int s3_lte_read_system_info(struct lte_ue *ue, struct s3_lte_system_info *info);
+bool phy10_rest(struct lte_ue *ue, unsigned id, const uint8_t tmsi[5]);	/* as ue20_rest() */
 
 #include "phy10_priv.h"
 

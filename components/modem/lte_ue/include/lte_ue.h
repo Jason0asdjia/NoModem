@@ -90,6 +90,7 @@ struct lte_ue_sim {
 	char imsi[16];		/* IMSI as decimal digits, ending with '\0' (up to 15 digits) */
 	uint8_t k[16];		/* subscriber key K */
 	uint8_t opc[16];	/* operator key OPc */
+	uint16_t classes;	/* 5G: its access classes (EF ACC, TS 31.102: bit k for class k); 0: an ordinary card */
 };
 
 /* The cell width this build is for (menuconfig LTE_CELL_20MHZ): the only bandwidth_mhz it signs in to. */
@@ -111,6 +112,7 @@ struct lte_ue_status {
 	uint8_t state;			/* enum lte_ue_state */
 	lte_ue_err_t last_error;	/* the last sign-in's result, LTE_UE_OK if none yet */
 	lte_ue_stage_t stage;		/* how far the last sign-in got */
+	uint16_t silent_s;		/* lte_ue_hold: so long nothing has come down, not a piece of an answer, for three or more packets in a row; 0: not so */
 };
 
 /* Start the library on its task's core (1); the handle goes to *ue, radio at rest (TX gain 0). The first call brings
@@ -138,12 +140,16 @@ const char *lte_ue_err_text(lte_ue_err_t err);
  *  - next_ul: copy the next uplink packet into buf (at most capacity) and return its length, 0 none.
  *  - dl: one downlink packet (bytes valid only during the call).
  *  - keep (optional): false ends the link at the next listen pass.
- *  - text_in (optional): the sign-in then asks for text messages too; one came, from this number.
+ *  - text_in (optional): the sign-in then asks for text messages too; one came, from this number or name, in UTF-8. A long one
+ *    comes whole, up to 480 bytes. false: no room for it now, the network keeps it and tries again.
  *  - text_done (with text_in): the network has the text of lte_ue_send_text (ok), or it did not go through.
  */
 enum {
-	/* largest uplink IPv4 packet: two in flight must fit the resend record (40 AMD PDUs, 8-bit offsets) */
+#ifdef CONFIG_LTE_NETIF_MTU	/* largest uplink IPv4 packet */
+	LTE_UE_HOLD_MTU = CONFIG_LTE_NETIF_MTU,
+#else
 	LTE_UE_HOLD_MTU = 80,
+#endif
 };
 
 struct lte_ue_hold {
@@ -152,7 +158,7 @@ struct lte_ue_hold {
 	void (*dl)(void *arg, const uint8_t *ip, size_t size);
 	bool (*keep)(void *arg);
 	void *arg;
-	void (*text_in)(void *arg, const char *from, const char *text);
+	bool (*text_in)(void *arg, const char *from, const char *text);
 	void (*text_done)(void *arg, bool ok);
 };
 
@@ -161,8 +167,8 @@ struct lte_ue_hold {
  * INVALID_ARGUMENT, NO_SIM, TOWER_NOT_SUPPORTED, RADIO_BUSY. */
 lte_ue_err_t lte_ue_hold(lte_ue_t *ue, const struct lte_ue_tower *tower, const struct lte_ue_hold *hold);
 
-/* A text message, at most 160 letters (a to z, digits, the usual signs; others become '?'), number "+15550100" or
- * "15550100". From any task, copied, one at a time; it goes on the held link, or on the next one. Then text_done.
+/* A text message in UTF-8, at most 459 letters of the GSM alphabet (others become '?'; over 160 go in up to three parts), number
+ * "+15550100" or "15550100". From any task, copied, one at a time; it goes on the held link, or on the next one. Then text_done.
  * INVALID_ARGUMENT (too long, or no hold with text_in has begun yet), RADIO_BUSY (the last one is not done). */
 lte_ue_err_t lte_ue_send_text(const char *number, const char *text);
 

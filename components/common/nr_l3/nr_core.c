@@ -456,16 +456,14 @@ static int packet(struct nr_core *c, unsigned rb, uint8_t *ip, size_t size)
 		return tower_host_on() || !c->call_server ? 0 : send_packet(c, rb, ip, silent_server(c->call_server, ip, size));
 	}
 #endif
-	const bool call = size && ip[0] >> 4 == 0xa;		/* nr_call.h: the other phone's number, no IP */
-	const unsigned card = call ? (ip[0] - first[3]) & 15U : size < 20 ? c->count : (unsigned)(ip[19] - first[3]);
-	if (call) ip[0] = (uint8_t)(0xa0 | ((first[3] + c->who) & 15));
-	if (c->relay && card < c->count && card != c->who && (call || !memcmp(ip + 16, first, 3))) {	/* to another phone of ours */
+	const unsigned card = size < 20 ? c->count : (unsigned)(ip[19] - first[3]);
+	if (c->relay && card < c->count && card != c->who && !memcmp(ip + 16, first, 3)) {	/* to another phone of ours */
 		struct nr_core *const other = there(c, card);
 		if (other) return nr_link_waiting(&other->link) > max_waiting ? 0 : send_packet(other, NR_DRB, ip, size);
 		if (!c->subs[card].wanted) c->subs[card].wanted = true, c->subs[card].pages = 0;	/* asleep: this packet is lost, the next ones find it */
 		return 0;
 	}
-	const size_t n = call ? 0 : tower_answer_ip(c->net, c->who, ip, size, NR_SDU_BYTES - 8);
+	const size_t n = tower_answer_ip(c->net, c->who, ip, size, NR_SDU_BYTES - 8);
 	const bool refusal = n && ip[9] == 1 && ip[20] == 3;
 	return refusal && nr_link_waiting(&c->link) > max_waiting ? 0 : send_packet(c, rb, ip, n);
 }

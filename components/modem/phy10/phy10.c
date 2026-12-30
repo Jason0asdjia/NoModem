@@ -103,9 +103,6 @@ SDR_NOINLINE unsigned rach_read_nar_phich(struct lte_ue *ue, const struct rach_s
 	decoded->subframe = (setup->msg4_subframe + capture->delta) % 10U;
 	decoded->start = esp_sdr_dl_refine_cp_tracked(capture->words, capture->count, capture->start,
 						      &ue->ul_grant_cp_drift);
-	int phich_rb = setup_phich_rb(rb, dmrs);
-	int ack = phich_rb < 0 ? -ENOTSUP :
-		esp_sdr_phich_ack(capture->words, capture->count, decoded->start, decoded->subframe,
-				  (unsigned)phich_rb, NULL);
+	const int ack = esp_sdr_phich_ack(capture->words, capture->count, decoded->start, decoded->subframe, setup_phich_rb(rb, dmrs), NULL);
 	return ack == 0 ? 1U : ack == 1 ? 2U : 3U;
 }

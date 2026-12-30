@@ -66,7 +66,7 @@ enum {
 #endif
 	TOWER_TX_PDUS = 16,	/* AMD PDUs of one SDU */
 	TOWER_UL_BYTES = 173,	/* The largest uplink block granted (TBS 1384) */
-	TOWER_PAGES = 10, TOWER_PAGING_CYCLE = 32,	/* Pages for one text; frames, SIB2's (and nB = T: subframe 9) */
+	TOWER_PAGES = 20, TOWER_PAGING_CYCLE = 32,	/* Pages for one text; frames, SIB2's (and nB = T: subframe 9) */
 	TOWER_REFUSAL_BYTES = 160,	/* ... and no refusal joins when more than this would wait: three RSTs */
 };
 

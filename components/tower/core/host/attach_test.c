@@ -764,17 +764,17 @@ static void second_attach(void)
 /* Text messages, our phone's code (as with lte_ue_hold's text_in) on one side */
 static struct { char number[21], text[161]; unsigned n; } told, console;
 static int text_ok;
-static void phone_text(void *arg, const char *from, const char *text) { strcpy(told.number, from), strcpy(told.text, text), told.n++; }
+static bool phone_text(void *arg, const char *from, const char *text) { return strcpy(told.number, from), strcpy(told.text, text), told.n++, true; }
 static void phone_done(void *arg, bool ok) { text_ok = ok; }
 static void console_text(void *arg, unsigned who, const char *to, const char *text) { strcpy(console.number, to), strcpy(console.text, text), console.n += 1 + who; }
-static struct s3_lte_texts phone_texts = {.in = phone_text, .done = phone_done};
+static struct s3_lte_texts phone_texts = {.box.in = phone_text, .done = phone_done};
 
 static int say(const char *to, const char *text)	/* 1: the cell took it, 0: not, -1: no report */
 {
 	uint8_t pdu[S3_LTE_SRB_PDU_BYTES], srb;
-	const size_t n = nr_text_write(false, 0, ++phone_texts.ref, "0", to, text, phone_texts.cp, sizeof(phone_texts.cp));
-	const int k = s3_lte_srb1_text(&ue.s, phone_texts.cp, n, &srb, pdu, sizeof(pdu));
-	phone_texts.size = (uint8_t)n, phone_texts.sent = true, text_ok = -1;
+	const size_t n = nr_text_write(false, 0, ++phone_texts.ref, "0", to, text, phone_texts.cp[0], sizeof(phone_texts.cp[0]));
+	const int k = s3_lte_srb1_text(&ue.s, phone_texts.cp[0], n, &srb, pdu, sizeof(pdu));
+	phone_texts.size[0] = (uint8_t)n, phone_texts.sent = true, text_ok = -1;
 	if (k > 0) ue_queue(srb, pdu, (size_t)k);
 	pump(20);
 	return text_ok;
@@ -805,6 +805,51 @@ static bool service(const struct tower_net *net, const char *run, bool bad)
 	pump(100);
 	write_keys(run);
 	return ul_rc == 0 && t.state == TOWER_ATTACH_ACTIVE;
+}
+
+/* A network's plain message to our phone, protected as the next one down; the phone's answer opened again, against the expected hex. */
+static bool asked(const char *message, const char *want)
+{
+	struct s3_lte_nas_sec *const k = &ue.s.nas;
+	const struct s3_softsim_profile card = {.imsi = "001010123456789"};
+	struct s3_softsim_sequence seq = {0};
+	struct s3_lte_nas_dl msg;
+	uint8_t m[40] = {0x27}, out[S3_LTE_NAS_REPLY_BYTES], code = 0xff, plain[40];
+	char hex[80] = "";
+	size_t n = 0;
+	for (unsigned v; sscanf(message + 2 * n, "%2x", &v) == 1; n++) m[6 + n] = (uint8_t)v;
+	m[5] = (uint8_t)k->dl_count;
+	if (k->eea == S3_LTE_EEA2) s3_lte_eea2(k->k_enc, k->dl_count, 0, S3_LTE_NAS_DIR_DL, m + 6, 8 * n, m + 6);
+	s3_lte_eia2(k->k_int, k->dl_count, 0, S3_LTE_NAS_DIR_DL, m + 5, 8 * (n + 1), m + 1);
+	const uint32_t up = k->ul_count;
+	const int size = s3_lte_nas_answer_sec(m, n + 6, &card, &seq, k, &ue.s.bearer, &msg, &code, out, sizeof(out));
+	if (size <= 6) return !*want;
+	memcpy(plain, out + 6, (size_t)size - 6);
+	if (k->eea == S3_LTE_EEA2) s3_lte_eea2(k->k_enc, up, 0, S3_LTE_NAS_DIR_UL, plain, 8 * ((size_t)size - 6), plain);
+	for (int i = 0; i < size - 6; i++) sprintf(hex + 2 * i, "%02x", plain[i]);
+	if (strcmp(hex, want)) printf("    %s: %s, not %s\n", message, hex, want);
+	return code == S3_LTE_NAS_OTHER && out[0] == 0x27 && !strcmp(hex, want);
+}
+
+/* What our own cell never asks, by hand from TS 24.301 8.2, 8.3 and TS 24.008 10.5.1.4. */
+static void network_asks(void)
+{
+	const struct s3_lte_bearer was = ue.s.bearer;
+	const struct s3_softsim_profile card = {.imsi = "001010123456789"};
+	struct s3_softsim_sequence seq = {0};
+	struct s3_lte_nas_dl msg;
+	uint8_t out[40], code;
+	check(s3_lte_nas_answer_sec((const uint8_t *)"\x07\x55\x01", 3, &card, &seq, NULL, NULL, &msg, &code, out, sizeof(out)) == 11 &&
+	      !memcmp(out, "\x07\x56\x08\x09\x10\x10\x10\x32\x54\x76\x98", 11), "identity before security: the IMSI");
+	check(s3_lte_nas_answer_sec((const uint8_t *)"\x07\x55\x02", 3, &card, &seq, NULL, NULL, &msg, &code, out, sizeof(out)) < 0, "... and nothing else");
+	check(asked("075501", "0756080910101032547698") && asked("075502", "0756080a00000000000000") && asked("075503", "07560903000000000000" "00f1"), "with it: IMSI, IMEI, IMEISV");
+	check(asked("07500bf600f110000102c0000009", "0751") && !memcmp(ue.s.bearer.tmsi, "\x02\xc0\0\0\x09", 5), "a new temporary identity: taken and confirmed");
+	check(asked("5207c95b010a", "5207ca") && asked("6208c50504010a", "6208c71a"), "the bearer changed: yes; one beside it: no");
+	check(asked("074503", "0746") && !(ue.s.bearer.flags & S3_LTE_BEARER_TEXTS) && (ue.s.bearer.flags & S3_LTE_BEARER_TMSI), "detached from the message service only");
+	ue.s.bearer = was;
+	check(asked("074501", "0746") && !(ue.s.bearer.flags & S3_LTE_BEARER_TMSI), "detached: only a new attach helps");
+	ue.s.bearer = was;
+	check(asked("0761430154", ""), "EMM information: no answer");
 }
 
 static void texts(const char *run, const char *back, const struct tower_net *base)
@@ -838,7 +883,9 @@ static void texts(const char *run, const char *back, const struct tower_net *bas
 	      "160 letters to the connected phone: there, and reported");
 	check(say("+15550100", longest) == 1 && console.n == 1 && !strcmp(console.text, longest), "160 letters from the phone to the console: the same");
 	check(say("15550199", "to the world") == 0 && console.n == 1, "to a number that is neither a card nor the console: refused");
-	check(say("99910002", "Hello neighbour") == 1 && boxes[1].size && say("99910002", "again") == 0, "to another card: waits in its box; a second one: later");
+	check(say("99910002", "Hello neighbour") == 1 && boxes[1].size && say("99910002", "again") == -1 && phone_texts.tries == 1 && !phone_texts.sent,
+	      "to another card: waits in its box; a second one: later, the phone tries again");
+	phone_texts.tries = 0;
 	check(!tower_text_waits(&net, 0) && (ues[1].here = ues[1].texts = true) && tower_text_waits(&net, 0) && !tower_text_waits(&net, 1),
 	      "it is worth a page once that phone is known, too");
 	drop = 5;	/* a lost block of the text, and of its copy */
@@ -850,11 +897,11 @@ static void texts(const char *run, const char *back, const struct tower_net *bas
 	tower_attach_release(&t), pump(5);
 	check(t.state == TOWER_ATTACH_RELEASED && tower_page(&net, subs, 1, 0, page) == -1 && !tower_text(&net, "99910001", "Wake up"), "idle: no page without a reason");
 	unsigned pages = 0, frame = 0;
-	for (unsigned f = 0; f < 32 * 20; f++) if (tower_page(&net, subs, 1, f, page) == 0) pages++, frame = f;
+	for (unsigned f = 0; f < 32 * 400; f++) if (tower_page(&net, subs, 1, f, page) == 0) pages++, frame = f;
 	(void)tower_text(&net, "99910001", "again");
 	for (unsigned f = 0; f < 32; f++) if (tower_page(&net, subs, 1, f, page) == 0) pages++;
 	ues[0].pages = TOWER_PAGES;
-	check(pages == TOWER_PAGES + 1 && frame % 32 == (1010000000001ULL % 1024) % 32, "paged in its frame of each 32, ten times, then only when asked again");
+	check(pages == TOWER_PAGES + 1 && frame % 32 == (1010000000001ULL % 1024) % 32, "paged in its frame of each 32, more seldom after three, in the end only when asked again");
 	snprintf(path, sizeof(path), "%s_page.txt", run);
 	FILE *f = fopen(path, "w");
 	fprintf(f, "0000");
@@ -875,6 +922,9 @@ static void texts(const char *run, const char *back, const struct tower_net *bas
 	const size_t size = make_ping(ip, net.ue_ip, net.ip, 56);
 	ue_ip(ip, size);
 	check(heard_size == size && say("15550100", "I am back") == 1 && console.n == 2, "ping and text work there");
+	const struct s3_lte_srb1_session kept = ue.s;
+	network_asks();
+	ue.s = kept;
 	const uint8_t old[4] = {0xc7, (uint8_t)(ue.s.nas.ksi << 5)};
 	check(!tower_attach_service(&t, 2, old, 4) && !tower_attach_service(&t, 2, old, 3), "an old one: refused");
 	close_log();

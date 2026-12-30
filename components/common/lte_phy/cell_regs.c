@@ -91,6 +91,7 @@ int lte_regs_make_m(int pci, int nprb, int phich_res, bool phich_ext, int phich_
 
 uint16_t cell_pdcch_regs[3][CELL_REGS_MAX];
 uint16_t cell_pdcch_nregs[3], cell_phich_regs[13][3];
+unsigned cell_phich_groups = 7;
 int cell_regs_pci = -1, cell_ports = 2;
 void esp_sdr_dl_set_ports(int ports) { cell_ports = ports; }
 
@@ -100,6 +101,7 @@ int esp_sdr_cell_regs_build(int pci, int phich_res, bool phich_ext)
 			     .cap = CELL_REGS_MAX, .ports = (uint8_t)cell_ports};
 	if (lte_regs_make(pci, 50, phich_res, phich_ext, &r) != 0) return -1;
 	for (int c = 0; c < 3; c++) cell_pdcch_nregs[c] = r.nregs[c];
+	cell_phich_groups = r.phich_groups;
 	cell_regs_pci = pci;
 	return 0;
 }

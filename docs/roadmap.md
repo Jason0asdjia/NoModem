@@ -41,7 +41,11 @@ antenna and a PC are enough.
 | Ping and DNS answered over the radio | works with one Android phone |
 | Internet through a PC (`scripts/lab/internet.py`) | works with one Android phone, about 6 kB/s down and 4 kB/s up |
 | Text messages, back from idle | work with one Android phone, over a cable |
-| Our own S3 phone on our own cell | works over a cable with two build options of the cell ([how to](getting-started.md)): sign-in, name lookups, text messages both ways, back from idle; earlier one link of 12 minutes |
+| Our own S3 phone on our own cell | works over a cable with two build options of the cell ([how to](getting-started.md)): sign-in, name lookups, text messages both ways, also long ones and with special letters, back from idle when the cell calls |
+| Our own phone when a cell lets it go | open: it leaves without confirming the release (36.331 5.3.8.3). Our cell repeats it for about a second and cannot hear the phone come back meanwhile |
+| Our own cell, more like an ordinary one | next: all pilots in the subframe it pages in, and grants in more than one subframe of a frame. Then the phone's code for our cell alone can go (`raster`, `rach_late`, the silent pilots in `esp_sdr_dl_track_cfo`) |
+| Phone: other makers' cells | 20 MHz: one lab base station. 10 MHz: open since the code changed; two antenna ports only |
+| Phone: real calls | not planned: they need a call server (IMS) |
 
 ## 5G (`apps/nr_cell`, `apps/nr_phone`, lab only)
 
@@ -50,10 +54,10 @@ antenna and a PC are enough.
 | Cell: sign-in, encryption, internet through a PC, text messages, back from idle | done with one commercial 5G modem, over a cable |
 | Cell: really wider than 10 MHz | open; 20 and 30 MHz are only announced |
 | Cell: a call with a commercial phone | open; needs a call server (IMS), which nobody has written here |
-| Phone: sign in to a cell that is not ours | open; so far it signs in to our own cell only |
-| Phone: what other cells ask for (channel reports, second bandwidth part, 30 MHz) | open |
-| Phone: internet and text messages on boards | open; text messages work in the test on the PC |
-| Test call: S3 phone, S3 cell, PC | works over a cable, with a made-up voice ([how to](getting-started.md#the-5g-test-call)) |
+| Phone: internet, text messages, coming back | work on boards, with our own cell: 621 of 621 pings in 10 minutes, 5.2 kB/s down, texts both ways, also out of rest. It came back by itself after five rests of about 190 s, and when the cell was gone for 8 s and for about 45 s (one try each) |
+| Phone: sign in to a cell that is not ours | open: a lab's network refused our card (cause 27, no 5G for it) before the SIM check; it takes a card that network allows. The settings of srsRAN 4G's 5G base station are read and accepted in a test on the PC |
+| Phone: what other cells ask for | done on the PC: transmit power by the standard's rule, periodic channel reports, power headroom, timing timer, shared and brief answers. Open: a second bandwidth part, control regions of 2 or 3 symbols, blocks as a bitmap, 16QAM down, DFT uplink, reports on demand, the repeated registration of a phone that rests for long (T3512) |
+| Phone: wider than 10 MHz | orders are read on up to 102 blocks (18 MHz), a data block on up to 48 blocks within 14.7 MHz: more the radio does not deliver for a whole slot |
 
 ## 3G
 

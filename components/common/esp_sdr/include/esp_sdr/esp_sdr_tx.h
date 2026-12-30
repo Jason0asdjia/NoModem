@@ -15,6 +15,10 @@
 /** Transmit power step 0 (weakest) to 17 for the next transmission (vendor TX power ladder). 0 or -EINVAL. */
 int esp_sdr_tx_set_gain(int index);
 
+/** The step, at most @p most, that sends with no more than @p quarters of a dBm (0 if all are stronger); what a step gives, as the vendor's table says. */
+int esp_sdr_tx_step(int quarters, int most);
+int esp_sdr_tx_power(int step);
+
 /** TX baseband low-pass codes (experimental; larger is narrower), kept across retunes. 0 or -EINVAL. */
 int esp_sdr_tx_set_lpf(int code_a, int code_b);
 

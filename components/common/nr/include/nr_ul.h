@@ -19,7 +19,10 @@ int nr_rar_find(const uint8_t *pdu, int bytes, int rapid, int up_prbs, struct nr
 struct nr_pusch {
 	int pci, slot, prb, prbs, symbol, symbols, first_pilot, mcs, rv, tbs;
 	int base;	/* block 0 from point A, where the pilots' sequence starts */
-	bool type_b, single;	/* single: one additional pilot symbol at most, not two */
+	int pilots, data, seed;	/* identities of the pilots and of the scrambling, one higher; 0: pci; which of the pilots' it is */
+	uint8_t fewer;	/* additional pilot symbols less than two: 0 to 2 */
+	bool type_b;
+	bool report;	/* no block but a report on PUCCH format 2: tbs, 3 to 11 bits, in the first two bytes; prb to symbols, base, rnti as always */
 	uint16_t rnti;
 };
 /* Msg3 as the grant wants it; tbs 0: not one this sender can do. */
@@ -34,8 +37,8 @@ bool nr_pusch_symbol(const struct nr_pusch *p, const uint8_t *bits, int l, float
 /* Msg4's answer before any own set-up (38.213 9.2.1, sets 11 to 14: format 1, 14 symbols, one hop in the middle): resource
  * r = 0..15, symbol l: its block (returned) and 12 tones. */
 int nr_pucch_resource(int cce, int cces, int indicator);
-/* own: a place of the phone's own instead of r (format 1, spreading sequence 0; prb2: from the middle on, the same without a hop); -1: silence in symbol l. No ack is also a scheduling request. */
-struct nr_place { uint16_t prb, prb2; uint8_t shift, start, symbols; };
+/* own: a place of the phone's own instead of r (format 1, occ: its spreading sequence; or format 0, brief: 1 or 2 symbols, also: with a request; prb2: from the middle on, the same without a hop); -1: silence in symbol l. No ack is also a scheduling request. */
+struct nr_place { uint16_t prb, prb2; uint8_t shift, start, symbols, occ; bool brief, also; };
 int nr_pucch_symbol(const struct nr_sib1 *s, int pci, int slot, int r, const struct nr_place *own, bool ack, int l, float tones[24]);
 
 /* A slot into the three DAC banks by both cores (nr_frame.c); nothing is sent. source gives symbol 0..13 on core `worker` (0, 1), its
@@ -76,6 +79,7 @@ struct nr_answer {
 	const struct nr_sib1 *s;
 	int pci, slot, r;
 	const struct nr_place *own;	/* or NULL */
+	struct nr_place both;		/* for nr_radio.h */
 	const struct nr_place *set;	/* for nr_radio.h: own is set[the order's indicator], or set[sets] if bit K1 of request is set; sets 0: r */
 	int sets;
 	unsigned request;
@@ -90,7 +94,7 @@ void nr_pucch_begin(struct nr_answer *a, int16_t *room);
 void nr_pucch_build(const struct nr_answer *a, int l, int16_t *room);
 /* n tones of symbol l for LTE's builder with the LO at lo_khz (also the cell's downlink). */
 void nr_settle(float _Complex *t, int n, int l, int32_t lo_khz);
-#define NR_MSG3_PRB 18	/* at most: what the phone's room behind the last bank holds */
 #define NR_SMALL_PRB 4	/* up to here the quick way */
-#define NR_UL_MEM (2 * 12 * NR_MSG3_PRB * 8 + 48 * 13 * NR_MSG3_PRB)
+#define NR_UL_MEM 14688		/* what the phone's room behind the last bank holds: 18 blocks of 16QAM, 28 of QPSK */
+bool nr_pusch_fits(const struct nr_pusch *p);	/* whether nr_msg3_stage() can send it */
 #endif

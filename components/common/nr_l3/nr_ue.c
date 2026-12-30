@@ -34,7 +34,7 @@ static size_t registration(const struct nr_ue *u, bool all, uint8_t *p)
 	at += 1 + n;
 	if (all) at = put(at, (const uint8_t[]){0x10, 1, 0}, 3);		/* 5GMM capability: nothing */
 	at = put(at, (const uint8_t[]){0x2e, 2, NR_EA0_EA2_BITS, NR_IA2_BIT}, 4);
-	if (all && !u->no_texts) at = put(at, (const uint8_t[]){0x53, 1, 1}, 3);		/* text messages over NAS, please */
+	if (all && u->inbox) at = put(at, (const uint8_t[]){0x53, 1, 1}, 3);		/* text messages over NAS, please */
 	return (size_t)(at - p);
 }
 
@@ -253,14 +253,11 @@ static int send_cp(struct nr_ue *u, const uint8_t *cp, size_t n)
 static int text(struct nr_ue *u, const uint8_t *cp, size_t n)
 {
 	struct nr_text t;
-	uint8_t out[7];
-	nr_text_read(true, cp, n, &t);
-	if (t.kind == NR_TEXT_NONE) return -ENOTSUP;
-	if (t.kind == NR_TEXT_CP_ACK) return 0;
-	int rc = cp[1] == 1 ? send_cp(u, out, nr_text_answer(false, NR_TEXT_CP_ACK, t.ti, 0, 0, out)) : 0;
-	if (t.kind != NR_TEXT_MESSAGE) return u->text_state = t.kind, rc;
-	if (rc == 0) rc = send_cp(u, out, nr_text_answer(false, NR_TEXT_REPORT, t.ti, t.ref, 0, out));
-	if (u->text_in) u->text_in(u->context, t.number, t.text);
+	uint8_t out[2][8];
+	const int answers = nr_text_got(u->inbox, cp, n, &t, out);
+	int rc = answers < 0 ? answers : 0;
+	if (t.kind == NR_TEXT_REPORT || t.kind == NR_TEXT_FAILED) u->text_state = t.kind;
+	for (int i = 0; i < answers && rc == 0; i++) rc = send_cp(u, out[i] + 1, out[i][0]);
 	return rc;
 }
 
@@ -316,7 +313,7 @@ static int nas_in(struct nr_ue *u, uint8_t *msg, size_t size)
 		if (n < 6 || n < 6 + ((size_t)p[4] << 8 | p[5])) return -EBADMSG;
 		const size_t size_in = (size_t)p[4] << 8 | p[5];
 		size_t len;
-		if ((p[3] & 15) == 2) return u->no_texts ? -ENOTSUP : text(u, p + 6, size_in);
+		if ((p[3] & 15) == 2) return !u->inbox ? -ENOTSUP : text(u, p + 6, size_in);
 		const uint8_t *why = nr_ie(p + 6 + size_in, n - 6 - size_in, 0x58, &len);
 		if (why) return u->session_cause = *why, 0;	/* our session request comes back undelivered */
 		return (p[3] & 15) == 1 ? session(u, p + 6, size_in) : -ENOTSUP;
@@ -338,6 +335,7 @@ static int settings(struct nr_ue *u, const uint8_t *msg, const struct nr_rrc *r)
 	if (r->group_size) u->ded_changes++;
 	const int rc = nr_rrc_ded(msg, r, &u->ded);
 	if (rc) return rc;
+	u->link.headroom_ms = u->ded.headroom_ms;
 	/* One data bearer, not two. */
 	const struct nr_rb *const data = &u->link.rb[NR_DRB];
 	u->unable = r->drbs > 1 || (r->drbs && data->cfg.lcid && data->cfg.id != r->drb.id) || (u->can && u->ded.there && !u->can(u->context, &u->ded));
@@ -522,14 +520,14 @@ bool nr_ue_paged(struct nr_ue *u, const uint8_t *msg, size_t n)
 	return u->paged = u->registered && u->state == NR_UE_IDLE && nr_rrc_paged(msg, n, id);
 }
 
-int nr_ue_send_text(struct nr_ue *u, const char *number, const char *text)
+int nr_ue_send_text(struct nr_ue *u, const char *number, const char *text, unsigned part)
 {
 	uint8_t cp[NR_NAS_BYTES - head - 6];
 	if (u->state < NR_UE_REGISTERED || u->state > NR_UE_ONLINE) return -ENOTCONN;
 	if (!u->sms) return -EOPNOTSUPP;
-	const size_t n = nr_text_write(false, 0, ++u->text_ref, "0", number, text, cp, sizeof(cp));
-	const int rc = n ? send_cp(u, cp, n) : -EINVAL;
-	if (rc == 0) u->text_state = NR_TEXT_MESSAGE;
+	const size_t n = !text ? nr_text_room(0, (uint8_t)(u->text_ref + 1), cp) : nr_text_part(false, 0, (uint8_t)(u->text_ref + 1), u->sim->center[0] ? u->sim->center : "0", number, text, part, cp, sizeof(cp));
+	const int rc = n ? send_cp(u, cp, n) : -ENOENT;
+	if (rc == 0) u->text_ref++, u->text_state = NR_TEXT_MESSAGE;
 	return rc;
 }
 

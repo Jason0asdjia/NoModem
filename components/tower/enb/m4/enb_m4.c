@@ -40,7 +40,7 @@
 #define M4_MSG3_RB   4        /* Msg3 on PRBs 4..6, MCS 0 (TBS 56) */
 #define M4_MSG3_NPRB 3
 #define M4_SR_SF     1U       /* the UE's SR occasions (period 10): the subframe captured every frame */
-#define M4_SR_HOLD   3U       /* frames the SR capture stays on after the last Msg4 frame or SR */
+#define M4_SR_HOLD   8U       /* frames the SR capture stays on after the last Msg4 frame or SR */
 #define M4_DELAY_US  8.3      /* our TX + RX pipeline: a UE next to the tower arrives this late (over a cable) */
 #define M4_WORDS     13000U   /* the 800 us window from the capture start, + the front end's 6 words lead */
 /* The uplink grant: DCI 0 in subframe 2 (C-RNTI 0x0100), the UE's block four subframes later in subframe 6 (the Msg3
@@ -628,6 +628,9 @@ static void detect_task(void *arg)
 			/* The level also without a CRC: an empty capture reads -6 dB and less, a phone too weak 0 to 6 dB. */
 			enb_tpc_heard(&g.ue[0].tpc, r.snr_db, g.peak > M4_LOUD);
 			const uint32_t frame = g.frame, peak = g.peak;
+			static uint8_t missed;	/* no block for a grant: the phone may not have seen it, so again (36.321 5.4.2.2: maxHARQ-Tx) */
+			missed = len > 0 ? 0 : missed + 1U;
+			if (len <= 0 && missed % 4U) schedule_grant(g.det.y, 0);
 			if (len <= 0 || !g.sub_loaded || uplink(pdu, len)) {
 				pump();   /* while det.c/det.y are still ours */
 				sdr_atomic_set(&g.busy, 0);

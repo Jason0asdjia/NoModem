@@ -23,7 +23,7 @@ static void tower_ul(long n, int got)
 		if (!sr && got == b_prach) c.rar = n + 9, c.msg3 = f + 3;
 		if (sr && got == b_sr && fabs(burst.off - c.told) <= 4.0 && fabs(burst.cfo) <= 1400 && !lost()) {
 			c.sr_until = f + cfg.sr_hold;
-			c.want = true;
+			c.want = true, c.missed = 0;
 		}
 		c.wake |= !c.want && c.ul_ready == NO;
 	}
@@ -50,7 +50,8 @@ static void tower_ul(long n, int got)
 			memcpy(c.rx, burst.mac, burst.size);
 			c.rx_size = burst.size;
 			c.ul_ready = f + 2;
-		}
+			c.missed = 0;
+		} else if (++c.missed % 4) c.want = true;	/* no block: the grant again */
 	}
 	if (sf != 3) return;
 	if (c.ul_ready == f) {
@@ -62,6 +63,7 @@ static void tower_ul(long n, int got)
 	if (c.want && c.grant == NO) {
 		c.want = false;
 		c.grant = tower_conn_grant_frame((uint32_t)MAX(f + (c.wake ? 2 : 1), c.msg4_until), (uint32_t)c.last_grant);
+		if (verbose) printf("  %9.2f ms cell: a grant in frame %ld\n", now / MS, c.grant);
 	}
 	if (c.wake && c.grant == NO && c.msg3 < f && tower_conn_live(&conn) && f >= MAX(c.dl_until, c.msg4_until) &&
 	    (c.dl_size = tower_conn_dl(&conn, (uint32_t)f, block)) > 0) {
@@ -91,11 +93,12 @@ static void tower_dl(long n, struct air *a)
 	}
 }
 
-int esp_sdr_si_from_capture(const uint32_t *w, int n, int start, int sf, uint8_t *out, size_t cap)
+int esp_sdr_common_from_capture(const uint32_t *w, int n, int start, int sf, uint16_t rnti, uint8_t *out, size_t cap)
 {
 	const struct air *a = see(w, n, start, sf, true);
 	const unsigned sfn = sfn_of(w, start);
 	cpu(8000);
+	if (rnti == 0xfffe) return a && a->page && !lost() ? memcpy(out, a->mac, TOWER_PAGE_BYTES), TOWER_PAGE_BYTES : 0;
 	return a ? si_message(sf, sfn, out, cap) : 0;
 }
 int esp_sdr_sib1_from_capture(const uint32_t *w, int n, uint8_t *out) { (void)w; (void)n; (void)out; cpu(40000); return 0; }
@@ -176,6 +179,7 @@ static void normal_dl(long n, struct air *a)
 }
 
 static bool block_read(void) { return false; }
+static bool let_gone(void) { return false; }
 
 static void cell_ul(long n, int got) { (cfg.tower ? tower_ul : normal_ul)(n, got); }
 static void cell_dl(long n, struct air *a) { (cfg.tower ? tower_dl : normal_dl)(n, a); }
@@ -189,6 +193,7 @@ int esp_sdr_rar_from_ra_capture(const uint32_t *w, int n, int start, int subfram
 	if (!a || !a->rar || rnti != 2 || !see(w, n, start, subframe, true) || lost()) return 0;
 	return rar_message(cfg.tower ? 0 : 10, out, cap);
 }
+void esp_sdr_msg4_forget(void) {}
 int esp_sdr_msg4_from_capture(const uint32_t *w, int n, int start, int subframe, uint16_t rnti, uint8_t *out, size_t cap,
 			      int *cce)
 {
@@ -243,6 +248,7 @@ static unsigned sent, answers, pings = 1;	/* of this link; answers wanted */
 static double ping_at, up_at;
 static unsigned ups;	/* links with an address */
 static bool let_go;	/* the cell has released the first one */
+static bool crashed, told;	/* cfg.crash: done; the app has an address */
 static uint8_t ping_size = 36;
 static unsigned after_answers;	/* answers on a connection that began after the release */
 
@@ -261,6 +267,7 @@ static void hold_up(void *arg, const uint8_t ip[4], const uint8_t dns[4])
 {
 	(void)arg; (void)ip; (void)dns;
 	up_at = now;
+	told = true;
 	ups++;
 	taken = put;	/* what the server still held for the last link */
 	if (rel_state >= 0) sent = answers = 0;
@@ -280,9 +287,9 @@ static size_t hold_ul(void *arg, uint8_t *b, size_t cap)
 		memset(b + 28, (int)sent, 30);
 		return udp_build(b, net.ue_ip, server, 50000, 7, sent + 256 * ups, 30);
 	}
-	if (cfg.texts && answers >= (cfg.release ? 3 : 1)) {	/* a phone at rest gets the cell's texts with its next packet only */
-		if (now - ping_at < 20e3 * MS) return 0;
-	} else if (sent > answers ? now - ping_at < 2e3 * MS : sent == pings && !cfg.release && rel_state < 0) return 0;	/* one at a time, 2 s for the answer */
+	if (crashed && !told) return 0;	/* the app has no address yet */
+	if (cfg.texts && answers >= (cfg.release ? 3 : 1)) return 0;	/* a phone at rest hears the cell's call */
+	if (sent > answers ? now - ping_at < 2e3 * MS : sent == pings && !cfg.release && !cfg.crash && rel_state < 0) return 0;	/* one at a time, 2 s for the answer */
 	if (long_s && sent && now - ping_at < 500.0 * MS) return 0;
 	if (cap < ping_size) return 0;
 	sent++;
@@ -304,16 +311,17 @@ static void hold_dl(void *arg, const uint8_t *ip, size_t size)
 	after_answers += one && (rel_done || let_go) && link_.state == TOWER_ATTACH_ACTIVE;
 	if (data && sent < answers) sent = answers;	/* a late answer to one asked again */
 	if (data && answers >= pings && !res->answered) res->link_ms = (unsigned)((now - up_at) / MS);
-	res->answered |= cfg.texts ? false : rel_state >= 0 || cfg.release ? after_answers >= 3 : answers >= pings;
+	res->answered |= cfg.texts ? false : cfg.crash ? crashed && answers >= 3 : rel_state >= 0 || cfg.release ? after_answers >= 3 : answers >= pings;
 	res->links = ups;
 	if (answers > res->packets) res->packets = answers, res->link_s = (unsigned)((now - up_at) / MS / 1000);	/* the longest link */
 }
-static bool over(void) { return long_s ? up_at && now - up_at > long_s * 1e3 * MS : rel_state >= 0 && !rel_done && now - t_start > 60e3 * MS ? true : cfg.tower || cfg.release || data || cfg.texts || rel_state >= 0 ? res->answered : res->attached; }
+static bool over(void) { return long_s ? up_at && now - up_at > long_s * 1e3 * MS : rel_state >= 0 && !rel_done && now - t_start > 60e3 * MS ? true : cfg.tower || cfg.release || cfg.crash || data || cfg.texts || rel_state >= 0 ? res->answered : res->attached; }
 static bool hold_keep(void *arg)
 {
 	(void)arg;
 	if (cfg.release && answers >= 3 && !let_go && (!cfg.texts || now - ping_at > 6e3 * MS)) let_go = true, tower_attach_release(&link_);
 	if (cfg.texts) res->answered = answers && texts_go();
+	if (cfg.crash && !crashed && answers >= 3) return s3_softsim_keep(true), false;
 	return !over();
 }
 static void trace(void *arg, int level, const char *fmt, ...)
@@ -350,6 +358,8 @@ static void child(unsigned seed)
 		res->tries++;
 		sent = answers = 0;
 		const lte_ue_err_t err = lte_ue_hold(ue, &tower, &hold);
+		res->broken += crashed && challenges;	/* the session was not kept */
+		if (cfg.crash && !crashed && answers >= 3) crashed = s3_softsim_recall(true), told = false, challenges = 0;
 		if (long_s && up_at) {	/* the first link only */
 			res->link_ms = (unsigned)((now - up_at) / MS);
 			res->tries = max_tries;
@@ -365,19 +375,21 @@ int main(int argc, char **argv)
 {
 	static const struct config all[] = {
 		/* name, tower, crystal, stored, SI window, SR hold, decode time, loss %, least % answered (normal: attached) */
-		{"tower, crystal -20 ppm", true, -20000, -20000, 10, 3, 1.0, 0, 95},
-		{"tower, stored value 3.2 ppm off", true, -20000, -23200, 10, 3, 1.0, 0, 95},
-		{"tower, SI window 2 ms", true, -20000, -20000, 2, 3, 1.0, 0, 95},
-		{"tower, 25 % of the blocks lost", true, -20000, -20000, 10, 3, 1.0, 25, 80},
-		{"tower, decodes 1.4 x slower", true, -20000, -20000, 10, 3, 1.4, 10, 80},
-		{"tower, decodes 0.6 x", true, -20000, -20000, 10, 3, 0.6, 10, 80},
+		{"tower, crystal -20 ppm", true, -20000, -20000, 10, 8, 1.0, 0, 95},
+		{"tower, stored value 3.2 ppm off", true, -20000, -23200, 10, 8, 1.0, 0, 95},
+		{"tower, SI window 2 ms", true, -20000, -20000, 2, 8, 1.0, 0, 95},
+		{"tower, 25 % of the blocks lost", true, -20000, -20000, 10, 8, 1.0, 25, 80},
+		{"tower, decodes 1.4 x slower", true, -20000, -20000, 10, 8, 1.4, 10, 80},
+		{"tower, decodes 0.6 x", true, -20000, -20000, 10, 8, 0.6, 10, 80},
 		{"tower, SR heard for 40 frames", true, -20000, -20000, 10, 40, 1.0, 10, 95},
 		{"normal, crystal -10 ppm", false, -10000, -10000, 20, 0, 1.0, 0, 95},
 		{"normal, crystal -6 ppm", false, -6000, -6000, 20, 0, 1.0, 0, 95},
 		{"normal, crystal -20 ppm", false, -20000, -20000, 20, 0, 1.0, 0, 95},
 		{"normal, 15 % of the blocks lost", false, -10000, -10000, 20, 0, 1.0, 15, 80},
-		{"tower, released, and back", true, -20000, -20000, 10, 3, 1.0, 0, 95, .release = true},
+		{"tower, released, and back", true, -20000, -20000, 10, 8, 1.0, 0, 95, .release = true},
 		{"normal, released, and back", false, -10000, -10000, 20, 0, 1.0, 0, 95, .release = true},
+		{"tower, the phone crashes", true, -20000, -20000, 10, 8, 1.0, 0, 95, .crash = true},
+		{"normal, the phone crashes", false, -10000, -10000, 20, 0, 1.0, 5, 90, .crash = true},
 		{"tower, text messages", true, -20000, -20000, 10, 3, 1.0, 0, 95, .texts = true},
 		{"tower, texts, 10 % lost", true, -20000, -20000, 10, 3, 1.0, 10, 90, .texts = true},
 		{"normal, text messages", false, -10000, -10000, 20, 0, 1.0, 0, 95, .texts = true},
@@ -427,7 +439,7 @@ int main(int argc, char **argv)
 		unsigned at[5] = {0};
 		for (unsigned i = 0; i < runs; i++) at[0] += r[i].after_tx, at[1] += r[i].after_cipher, at[2] += r[i].old_key, at[3] += r[i].rel_done, at[4] += r[i].rel_read;
 		reused += at[0] + at[1] + at[2];
-		const bool ok = !crashed && !reused && (cfg.tower || cfg.release || data || cfg.texts || rel_state >= 0 ? answered : attached) * 100 >= cfg.min_ok * runs &&
+		const bool ok = !crashed && !reused && (cfg.tower || cfg.release || cfg.crash || data || cfg.texts || rel_state >= 0 ? answered : attached) * 100 >= cfg.min_ok * runs &&
 				(!cfg.release || rel_state >= 0 || links <= runs + runs / (cfg.texts ? 2 : 4));	/* back with the address it had */
 		failed += !ok;
 		printf("%-36s %4u/%-3u %3u/%-3u %6u/%-6u %6.2f %6.1f us %5.0f Hz %4u late, %u in %u s%s %s", cfg.name, answered, runs, attached, runs,

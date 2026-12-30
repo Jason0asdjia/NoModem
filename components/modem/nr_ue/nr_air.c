@@ -76,6 +76,12 @@ int nr_air_slot(struct nr_air *l, int n, uint16_t rnti, enum nr_kind kind, int8_
 	const bool jump = fabsf(r->late) > far, sure = !jump || fabsf(r->late - l->seen) < same;
 	if (!r->quiet) l->seen = r->late;
 	if (jump && sure && !r->quiet && !r->found) l->t0 += (uint64_t)(int64_t)(r->late * cyc_sample), l->seen = 0;
+	if (r->found && kind == NR_SI && r->d.strength > 0) {
+		const float db = 10.0f * log10f(r->d.strength);
+		if (l->level > 0) l->dbm += 2.0f * log10f(r->d.level / l->level);	/* a fifth of the change */
+		l->noise_db += l->level > 0 ? 0.2f * (db - l->noise_db) : db;
+		l->level = l->level > 0 ? l->level * powf(r->d.level / l->level, 0.2f) : r->d.level;
+	}
 	if (r->found) {	/* else it may be a neighbour's */
 		l->late = r->late;
 		if (sure) l->t0 += (uint64_t)(int64_t)(r->late * cyc_sample), l->seen = 0;

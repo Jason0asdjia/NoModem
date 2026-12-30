@@ -398,7 +398,6 @@ void rach_nas_facts(struct lte_facts *f, const struct s3_lte_nas_dl *msg, uint8_
 	case S3_LTE_EMM_ATTACH_REJECT:
 	case S3_LTE_EMM_AUTHENTICATION_REJECT:
 	case 0x45:	/* Detach Request */
-	case S3_LTE_EMM_IDENTITY_REQUEST:
 	case S3_LTE_ESM_PDN_CONNECTIVITY_REJECT:
 		f->rejected = true;
 		break;
@@ -524,10 +523,10 @@ static SDR_NOINLINE bool rach_knock_owed(struct lte_ue *ue, struct rach_setup_up
 }
 
 /* Before the bearer: resend the last SRB1 reply when bytes lack a PHICH ACK setup_retry_listen_ms after its
- * last send (at most setup_retry_listens times per attempt). */
+ * last send (at most setup_retry_listens times per attempt); with the bearer when some never went. */
 static bool rach_retry_listen(struct lte_ue *ue, const struct rach_setup_uplink *setup, struct rach_dl_state *dl)
 {
-	if (s3_softsim_bearer() || !rach_srb1_event(dl) || !rach_unacked(&setup->tx) ||
+	if ((s3_softsim_bearer() && setup->tx.submitted == setup->tx.length) || !rach_srb1_event(dl) || !rach_unacked(&setup->tx) ||
 	    dl->rx.pdus || ue->attempt.listens >= setup_retry_listens ||
 	    rach_after_msg4(setup->msg4_cycle) < ue->attempt.retry_at) return false;
 	ue->attempt.listens++;
@@ -663,6 +662,12 @@ static SDR_NOINLINE bool rach_dl_listen(struct lte_ue *ue, struct rach_setup_upl
 		}
 		if (rach_retry_listen(ue, setup, dl)) {
 			rach_dl_send(ue, setup, dl, rach_srb1_event(dl));
+			continue;
+		}
+		/* A phone that comes back sends no Attach Complete, whose own polls repair SRB1 (enum ac_gate): t-PollRetransmit, a long one. */
+		if (s3_softsim_bearer() && ue->attach_gate.state != ac_wait && setup->tx.retx == &ue->srb1_retx &&
+		    s3_lte_srb1_tick(&setup->tx, rach_after_msg4(setup->msg4_cycle), setup_retry_listen_ms)) {
+			ue->g1.srb1_owed = true;
 			continue;
 		}
 		if (dl->query_sent && !up->watch) s3_lte_up_watch(up, rach_after_msg4(setup->msg4_cycle));
@@ -940,7 +945,7 @@ static void rach_dl_send(struct lte_ue *ue, struct rach_setup_uplink *setup,
 		}
 		dl->noseed_run = 0;
 		const size_t acked = setup->tx.acknowledged;
-		setup->stop_dry = retry;
+		setup->stop_dry = retry || ev->auth == S3_LTE_REPLY_TEXT;	/* a long one: else deaf until the loop ends */
 		if (rounds || (retry && own && ev->sends > 1 && ev->seed >= 0)) {
 			rach_send_more(ue, setup, grant, seed, seed + setup_retry_grants);
 		} else {
@@ -951,7 +956,7 @@ static void rach_dl_send(struct lte_ue *ue, struct rach_setup_uplink *setup,
 		if (!rach_retry_due(setup->stop_dry, ++rounds, idle, setup->tx.acknowledged, setup->tx.length)) break;
 	}
 	setup->stop_dry = false;
-	if (retry) ue->attempt.retry_at = (uint16_t)(rach_after_msg4(setup->msg4_cycle) + setup_retry_listen_ms);
+	ue->attempt.retry_at = (uint16_t)(rach_after_msg4(setup->msg4_cycle) + setup_retry_listen_ms);
 	ev->sent = (uint16_t)setup->tx.submitted;
 	ev->acked = (uint16_t)setup->tx.acknowledged;
 	ev->total = (uint16_t)setup->tx.length;
@@ -1150,6 +1155,7 @@ SDR_NOINLINE void rach_dl_session(struct lte_ue *ue, struct rach_setup_uplink *s
 		ue->facts.rrc_release |= ev.rrc == S3_LTE_RRC_DL_CONNECTION_RELEASE;
 		if (ue->facts.rrc_release) break;	/* the keys are gone: nothing more on this link */
 		if (ev.nas) rach_nas_facts(&ue->facts, &msg, auth, n);
+		if (s3_softsim_ded() && s3_softsim_ded()->tm) esp_sdr_dl_set_tm(s3_softsim_ded()->tm);
 		if (n <= 0) {
 			if (dl->rx.rlc2.status_needed) rach_status_send(ue, setup, dl, false);	/* no reply carries it */
 			continue;

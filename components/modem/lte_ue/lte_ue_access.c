@@ -74,12 +74,15 @@ static bool rach_handle_msg4(struct lte_ue *ue, const struct rar_capture *candid
 	const int length = esp_sdr_msg4_from_capture(burst->words, (int)burst->count, start, subframe, rar->temp_crnti,
 						     pdu, sizeof(pdu), &grant_cce);
 	if (grant_cce >= 0) ue->msg4_at = (uint8_t)(subframe + 1U);
-	if (length <= 0 || esp_sdr_msg4_matches_request(pdu, length, options->ccch) != 1) return false;
+	struct esp_sdr_rrc_setup_sr sr = {.ours = ue->msg4_ours};
+	const int config = length > 0 ? s3_lte_msg4_setup(pdu, length, options->ccch, &sr) : 0;
+	ue->msg4_ours |= config == -ENODATA;
+	if (config == 0 || config == -ENODATA) return false;
+	esp_sdr_dl_set_tm(sr.tm);
 	struct esp_sdr_rar updated = *rar;
 	struct rach_setup_uplink setup = {
-		.options = options, .rar = &updated, .msg4_cycle = candidate->cycle, .msg4_subframe = subframe,
+		.options = options, .rar = &updated, .msg4_cycle = candidate->cycle, .msg4_subframe = subframe, .sr = sr,
 	};
-	const int config = esp_sdr_msg4_setup_request(pdu, length, options->ccch, &setup.sr);
 	if (setup.sr.ta_present) {
 		updated.timing_advance = CLAMP((int)rar->timing_advance + setup.sr.ta_command - 31, 0, 1282);
 	}
@@ -198,6 +201,7 @@ static int rach_send_msg3(struct lte_ue *ue, const struct esp_sdr_rar *rar, cons
 		.slot = 2U * ((capture->subframe + tx_delta_sf) % 10U), .pci = (uint16_t)esp_sdr_dl_get_pci(),
 		.bandwidth_prbs = 50, .rv = 3,
 	};
+	ue->msg4_ours = false;
 	int ret = msg3_real_encode_request(&allocation, options->ccch);
 	if (ret == 0) ret = msg3_real_stage_begin((float)options->msg3_cfo_hz);
 	if (ret != 0) return ret;
@@ -218,6 +222,7 @@ static int rach_send_msg3(struct lte_ue *ue, const struct esp_sdr_rar *rar, cons
 	} else if (ret == 0) {
 		lte_note(ue, LTE_NOTE_MSG3);
 		rach_observe_tx_feedback(ue, capture, tx_delta_sf, rb, rar, options);
+		esp_sdr_msg4_forget();
 	}
 	return ret;
 }

@@ -32,12 +32,18 @@ static int64_t silent_at;		/* when the first of them went */
 
 void nr_search(int band, int32_t khz)
 {
+	static unsigned vain;
+	int n;
 	esp_sdr_fastlock_enable(0);	/* it knows whole MHz only, the search tunes between them */
 	/* The search captures in bank 0 only and works in the two others, which lie side by side. */
 	_Static_assert(SCAN_FLOATS * sizeof(float) <= 2 * 65536, "the search fits two banks");
 	(void)scan_init((float *)esp_sdr_rx_ring_bank(2));
 	(void)esp_sdr_rx_set_gain(gain);
-	nr_scan(band, khz, measured);
+	/* Around the crystal's value of the last cell, else the stored one. It moves by several ppm with the temperature: every third search in vain looks wider. */
+	if (air.ppb && esp_sdr_set_freq_corr_ppb(air.ppb) == 0) measured = true;
+	nr_scan(band, khz, measured && ++vain % 3);
+	(void)nr_scan_found(&n);
+	if (n) vain = 0;
 }
 
 int nr_find(int32_t khz, int pci)

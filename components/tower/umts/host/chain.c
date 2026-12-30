@@ -22,7 +22,7 @@
 
 enum { bank_us = 400, frame_us = 10000, half_us = TURNS_HALF * frame_us, read_us = 31600 /* from the message's silence to its block, on the board */, talk_us = 3000000 };
 static struct way { const char *name; int loss /* % of messages, FACH and paging blocks */, ahead /* so far is the card's count beyond the cell's */, data /* then packets */, texts /* then, from idle, a text
-	each way */, big, cipher, blind /* our own phone: it sends without the AICH */, two /* phones: 1 together, 2 the second 5 s later */, call /* 1: the phone calls and hangs up, 2: it is called,
+	each way */, big, cipher, two /* phones: 1 together, 2 the second 5 s later */, call /* 1: the phone calls and hangs up, 2: it is called,
 	the far end hangs up, 3: an emergency call, 4: one asked for as a call, 5: a short number, 6: it calls and is gone */, fast /* packets on a dedicated channel */,
 	refuses /* the phone cannot */, back /* after the packets: 1: it is quiet until the cell sends it away, 2: it is out of reach for 5 s; then a packet again */, rate /* 10 s of packets as fast as they go: 1 down,
 	2 up, 3 both */; } w;
@@ -36,15 +36,14 @@ struct queue { struct item at[256]; unsigned in, out; };
 static void push(struct queue *q, int64_t due, const uint8_t *b, unsigned size, char kind) { struct item *const i = &q->at[q->in++ % 256]; i->due = due, i->size = (uint8_t)size, i->kind = kind, memcpy(i->b, b, size); }
 static struct item *pop(struct queue *q) { return q->out != q->in && q->at[q->out % 256].due <= now ? &q->at[q->out++ % 256] : NULL; }
 
-/* The phones: with two, the first obeys the AICH as a shop phone does, the second is our own: it knocks in the period's first half only and sends its
- * message 16 ms after its knock whatever the AICH says. */
+/* The phones: ordinary ones, which obey the AICH. */
 static struct phone {
 	struct umts_ue u;
 	struct s3_softsim_profile card;
 	struct s3_softsim_sequence seq;
 	struct queue down;
 	uint8_t block[UMTS_BLOCK], page[30];		/* on its way up; a paging block on its way down */
-	bool sending, blind, out, gone;
+	bool sending, out, gone;
 	int64_t at, knock, first, page_due, start, done, since, next;	/* knock: the half period + 1 of its last one; first: when this access began; next: its next block or frame on the channel */
 	unsigned came;					/* bytes of the last packet it got */
 	int step, res;					/* res: -2 while the run goes on, then ms or -1 */
@@ -132,11 +131,11 @@ static void to_ear(struct phone *q, int64_t due) { const unsigned size = umts_bl
 static bool knocks(void)
 {
 	const int64_t turn = now / half_us * half_us, place = turn + chip_us(TURNS_KNOCK);
-	/* The block is chosen before the knock (slot 5 of frame 1; with two phones the shop phone begins in every other half only after the listened
-	 * place: its first knock is then the answered one). A shop phone knocks in both halves, and sends the message with its next knock only if an
-	 * answer was on the AICH, whoever's knock that was for; if not, it knocks on, with the same block. Our own phone sends in any case. */
-	const int64_t decide = turn + (phones == 2 && !p->blind && (turn / half_us * 5 / 3 & 1) ? 36000 : 13333);
-	if (!p->sending && p->at < turn && now >= decide && now < decide + bank_us && !(p->blind && (turn % (2 * half_us) || !turns_answered((unsigned)(turn / frame_us))))) {
+	/* The block is chosen before the knock (slot 5 of frame 1; with two phones in every other half only after the listened place: the first knock is
+	 * then the answered one). It sends the message with its next knock only if an answer was on the AICH, whoever's knock that was for; if not, it knocks
+	 * on, with the same block. */
+	const int64_t decide = turn + (phones == 2 && (turn / half_us * 5 / 3 & 1) ? 36000 : 13333);
+	if (!p->sending && p->at < turn && now >= decide && now < decide + bank_us) {
 		p->at = now;
 		if (umts_ue_tx(&p->u, ms(), p->block)) p->sending = true, blocks++, p->first = now;
 	} else if (p->sending && p->knock <= turn && now >= place) {
@@ -144,16 +143,16 @@ static bool knocks(void)
 		if (p->first > place || listens != turn + 1 || lost()) return false;	/* begun after it; not heard */
 		umts_cell_heard = ms() | 1U;
 		if (asked) answer = turn + 1;
-	} else if (p->sending && (p->blind || seen == turn + 1) && now >= turn + chip_us(TURNS_KNOCK + TURNS_ANSWER + 20480 + 76800)) return p->sending = false, true;
+	} else if (p->sending && seen == turn + 1 && now >= turn + chip_us(TURNS_KNOCK + TURNS_ANSWER + 20480 + 76800)) return p->sending = false, true;
 	return false;
 }
-/* The messages that have just ended: none without the answer's silence; of two at once both are read, as one is our own phone's (its own signature). */
+/* The messages that have just ended: none without the answer's silence; of two at once one is read: they have the same signature. */
 static void messages(struct phone **sent, int n)
 {
 	const int64_t turn = now / half_us * half_us;
 	if (seen != turn + 1) { lost_blocks += (unsigned)n; return; }
 	both += n == 2;
-	for (int i = 0; i < n; i++) to_ear(sent[i], turn + chip_us(TURNS_FROM2) + read_us + 5000 * i);
+	to_ear(sent[n == 2 ? rand() >> 4 & 1 : 0], turn + chip_us(TURNS_FROM2) + read_us), lost_blocks += n == 2;
 }
 
 /* The radio with an ear that hears all the time: every chance to knock, each 16 ms, is answered; the message lasts 20 ms; the block goes through the PC.
@@ -191,7 +190,8 @@ static void ip_in(void *context, const uint8_t *ip, size_t size)	/* as strict as
 	net.down += size;
 	if (size >= 28 && ip[0] == 0x45 && (size_t)(ip[2] << 8 | ip[3]) == size && !memcmp(ip + 16, q->u.ip, 4) && added(ip, 20, 0) == 0xffff) q->came = (unsigned)size;
 }
-static void text_at_phone(void *context, const char *from, const char *text) { (void)context, (void)from, snprintf(text_there, 6, "%s", text); }
+static bool text_at_phone(void *context, const char *from, const char *text) { (void)context, (void)from, snprintf(text_there, 6, "%s", text); return true; }
+static struct nr_inbox inbox = {.in = text_at_phone};
 /* A ping of the cell (protocol 1), or a UDP packet to a place outside (17). */
 static size_t make(uint8_t *ip, int protocol, size_t size, bool up)
 {
@@ -253,7 +253,7 @@ static int live(void)
 	} else if (w.texts) {
 		if (p->step == 0 && rested) text_there[0] = 0, line("t 99910001 Hello"), go(1);
 		else if (p->step == 1 && !strcmp(text_there, "Hello")) go(2);
-		else if (p->step == 2 && rested) text_there[0] = 0, umts_ue_send_text(u, "15550100", "World", ms()), go(3);
+		else if (p->step == 2 && rested) text_there[0] = 0, umts_ue_send_text(u, "15550100", "World", 0, ms()), go(3);
 		else if (p->step == 3 && u->text_state == NR_TEXT_REPORT) return strcmp(text_there, "World") ? -1 : good;
 	} else if (w.call) {
 		if (p->step == 0 && rested) {
@@ -296,9 +296,9 @@ static int run(void)
 	umts_cell_begin(&cell, &(struct umts_cell_set){.big = w.big, .cipher = w.cipher, .fast = w.fast, .starts = 7});
 	for (p = ph; p < ph + phones; p++) {
 		for (int i = 0; i < 32; i++) p->seq.slots[i] = (uint64_t)w.ahead;
-		p->start = p->done = p->at = -1, p->res = -2, p->blind = w.blind || p > ph;
+		p->start = p->done = p->at = -1, p->res = -2;
 		hex(KEY, p->card.key), hex(OPC, p->card.opc), strcpy(p->card.imsi, p > ph ? "999700000000002" : "999700000000001");
-		p->u.uia = umts_f9, p->u.uea = umts_f8, p->u.ip_in = ip_in, p->u.text_in = text_at_phone, p->u.context = p, p->u.dch = !w.refuses;
+		p->u.uia = umts_f9, p->u.uea = umts_f8, p->u.ip_in = ip_in, p->u.inbox = &inbox, p->u.context = p, p->u.dch = !w.refuses;
 		umts_ue_init(&p->u, &p->card, &p->seq), umts_ue_cell(&p->u, 999, 70, 2, 8);
 	}
 	for (uint32_t k = 0; now < 240000000; k++) {
@@ -377,8 +377,7 @@ int main(int argc, char **argv)
 		{.name = "then a text each way (the phone idle: paged)", .texts = 1},
 		{.name = "  5 % lost, with the cipher", .loss = 5, .texts = 1, .cipher = 1},
 #if UMTS_TURNS
-		{.name = "our own phone (sends without the AICH), packets", .data = 1, .blind = 1},
-		{.name = "two phones together: a shop phone and ours", .two = 1},
+		{.name = "two phones together", .two = 1},
 		{.name = "  the second 5 s after the first, then both send packets", .two = 2, .data = 1},
 		{.name = "  5 % lost, together", .loss = 5, .two = 1, .data = 1},
 #else

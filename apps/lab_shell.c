@@ -41,7 +41,7 @@ static void run(const struct lab_shell *app, char *text)
 	char *w[words_max], *save = NULL;
 	int n = 0;
 
-	for (char *t = strtok_r(text, " \t", &save); t && n < words_max; t = strtok_r(NULL, " \t", &save)) w[n++] = t;
+	for (char *t = strtok_r(text, " \t", &save); t && n < words_max; t = strtok_r(NULL, n < words_max - 1 ? " \t" : "", &save)) w[n++] = t;	/* the last one: all the rest, a text */
 	if (n == 0) return;
 	const bool sim = n >= 2 && !strcmp(w[0], "softsim");
 

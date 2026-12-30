@@ -88,6 +88,7 @@ struct lte_ue {
 	} rar;
 	uint8_t msg4_at;
 	uint8_t rx_gain;	/* 10 MHz: set at each sync */
+	uint8_t no_cell;	/* syncs in a row that found none */
 	bool msg4_ours;	/* this access: esp_sdr_rrc_setup_sr.ours */
 	struct {
 		struct esp_sdr_ul_grant grant;
@@ -314,6 +315,7 @@ struct rach_session {
 	struct s3_lte_session s;
 	struct dl_tx_event ev;
 	uint16_t listen_to;	/* after_msg4: no FINISH of a part-sent query before */
+	uint16_t tracked_at;	/* after_msg4: the carrier's last measure (rach_track_cfo) */
 	/* Our DRB STATUS for the current query's end: its bytes, 0 none; whether the last one sent NACKed. */
 	uint8_t tail[8], tail_size;
 	bool tail_nacked;

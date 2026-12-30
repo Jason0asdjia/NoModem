@@ -150,7 +150,6 @@ struct l20_control_state {
 	bool erased2; /* CFI 3 from a two-symbol capture: symbol 2's REGs read as erasures (soft bits 0) */
 	cf rot[3]; /* turns symbols 0..2 back by the CFO (against symbol 0) */
 };
-extern float l20_cfo_hz; /* the downlink CFO (Hz) taken out per symbol; set by lte20_rx_capture() */
 /* The phase the CFO adds from symbol 0 to symbol l, radians. */
 static inline float l20_cfo_turn(int l)
 {

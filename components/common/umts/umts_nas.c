@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "sms.h"		/* nr_bcd() */
+#include "lte_phy_internal.h"	/* rrc_read() */
 #include "s3_lte_dl.h"		/* write_bits() */
 
 const struct umts_names umts_names[2] = {{UMTS_MM, 0x18, 0x19, 0x12, 0x14, 0x11, 0x1c}, {UMTS_GMM, 0x15, 0x16, 0x12, 0x13, 0x14, 0x1c}};
@@ -116,9 +117,25 @@ void umts_page(unsigned side, const uint8_t tmsi[4], uint8_t block[30])
 	for (int i = 0; i < 4; i++) write_bits(block, &at, tmsi[i], 8);
 }
 
-bool umts_paged(const uint8_t block[30], unsigned side, const uint8_t tmsi[4])
+int umts_paged(const uint8_t block[30], const uint8_t *const tmsi[2])
 {
-	uint8_t mine[30];
-	umts_page(side, tmsi, mine);
-	return !memcmp(block, mine, 6);
+	struct rrc_bits in = {.bytes = block, .bits = 240};
+	(void)rrc_read(&in, 1);
+	const unsigned have = rrc_read(&in, 3);
+	for (unsigned n = have & 4 ? rrc_read(&in, 3) + 1 : 0; n; n--) {
+		if (rrc_read(&in, 1)) {						/* a phone named by its U-RNTI: one in a state we are never in */
+			(void)rrc_read(&in, 32);
+			if (rrc_read(&in, 1)) (void)rrc_read(&in, 6);
+			continue;
+		}
+		(void)rrc_read(&in, 3);
+		const unsigned side = rrc_read(&in, 1), kind = rrc_read(&in, 3);
+		if (kind == 0) for (unsigned digits = rrc_read(&in, 4) + 6; digits; digits--) (void)rrc_read(&in, 4);
+		else if (kind < 3) {
+			const uint32_t is = rrc_read(&in, 32);
+			const uint8_t *const own = tmsi[side];
+			if (!in.truncated && own && is == ((uint32_t)own[0] << 24 | (uint32_t)own[1] << 16 | (uint32_t)own[2] << 8 | own[3])) return (int)side;
+		} else return -1;
+	}
+	return -1;
 }

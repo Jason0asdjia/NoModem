@@ -152,7 +152,7 @@ static void message(void)
 		const double p = slot_at(k) - 8.0 * chip;
 		if (p < 0 || p < kept || (double)rec->count - p > (double)rec->total - 3000.0) continue;
 		ear_rec_front(rec, p, chip, 1024 * EAR_SEGS + 33, u.live.e);
-		ear_prach(code, u.live.e, 33, &hit, 0, NULL);
+		ear_prach(code, u.live.e, 33, &hit);
 		if (hit.ratio > best.ratio) best = hit, at = p + 0.5 * hit.at * chip, found = k;
 	}
 	int s = 0;

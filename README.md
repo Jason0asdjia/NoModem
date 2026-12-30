@@ -44,8 +44,8 @@ phone and as the cell. This is where it stands today:
 | **Find the network** | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Sign in with a SIM** | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | **Get data** | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| **SMS (send, receive)** | ⬜ | ✅ | 🟡 | ✅ | 🟡 | ✅ |
-| **Phone call** | ⬜ | 🟡 | ⬜ | ⬜ | ⬜ | ⬜ |
+| **SMS (send, receive)** | 🟡 | ✅ | 🟡 | ✅ | 🟡 | ✅ |
+| **Phone call** | – | 🟡 | ⬜ | ⬜ | ⬜ | ⬜ |
 | **All features** | **0 %** | **67 %** | **85 %** | **79 %** | **14 %** | **80 %** |
 
 ✅ works with equipment we did not build · 🟡 partly, or only between our own boards · ⬜ not yet
@@ -60,22 +60,22 @@ phone and as the cell. This is where it stands today:
 
 | | 3G phone | 3G cell | 4G phone | 4G cell | 5G phone | 5G cell |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Confirmed** | **0 of 11** | **8 of 12** | **11 of 13** | **11 of 14** | **2 of 14** | **12 of 15** |
+| **Confirmed** | **0 of 10** | **8 of 12** | **11 of 13** | **11 of 14** | **2 of 14** | **12 of 15** |
 | Find the cell / be found | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Read / send the cell's settings | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Sign in with a SIM | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| Encryption | ⬜ | ✅ | ✅ | ✅ | 🟡 | ✅ |
+| Encryption | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | IP address | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | Ping and DNS | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| Internet (UDP, TCP) | ⬜ | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| SMS | ⬜ | ✅ | 🟡 | ✅ | 🟡 | ✅ |
-| Phone calls | ⬜ | 🟡 | ⬜ | ⬜ | ⬜ | ⬜ |
-| Comes back after a lost link | ⬜ | 🟡 | ✅ | ✅ | 🟡 | ✅ |
-| Stable for 10 minutes | ⬜ | 🟡 | ✅ | ✅ | 🟡 | ✅ |
+| Internet (UDP, TCP) | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ |
+| SMS | 🟡 | ✅ | 🟡 | ✅ | 🟡 | ✅ |
+| Phone calls | – | 🟡 | ⬜ | ⬜ | ⬜ | ⬜ |
+| Comes back after a lost link | 🟡 | 🟡 | ✅ | ✅ | 🟡 | ✅ |
+| Stable for 10 minutes | 🟡 | 🟡 | ✅ | ✅ | 🟡 | ✅ |
 | 10 MHz wide | – | – | ✅ | ✅ | 🟡 | ✅ |
 | 20 MHz wide | – | – | ✅ | ⬜ | 🟡 | 🟡 |
 | 30 MHz wide | – | – | – | – | 🟡 | 🟡 |
-| Several phones at once | – | 🟡 | – | 🟡 | – | ✅ |
+| Several phones at once | – | ⬜ | – | 🟡 | – | ✅ |
 
 - **4G phone:** on a lab's 20 MHz base station it kept its address through 9 of 9 runs of 10 minutes, and 396 of 396 name
   lookups were answered (12 times asked again, the slowest after 15 s); these runs span the last four builds, all within one night. A
@@ -102,10 +102,15 @@ phone and as the cell. This is where it stands today:
   line; the first article after the sign-in took 26 to 45 s, because the phone's apps and the browser itself load much else
   then (at 24.5 kB/s, not measured again since). One phone at a time on that channel. One board alone, no PSRAM needed:
   sign-in after 8 s, encryption, text messages, no calls, and slow internet: about 0.6 kB/s up, which the phone's own apps
-  fill; 1,028 blocks from the phone read and none broken in 2 minutes. How hot it gets depends on the board: 51 C after 2
-  minutes on one, on another 95 C after 80 s, where a run stops. Measured with older test programs only: 12 minutes on one
-  link, and that phone together with our own. The far end of a call is a program on a PC.
-- **3G phone:** for our own cell only: it signs in, gets an address, and its pings are answered (measured with an older test program).
+  fill; 1,028 blocks from the phone read and none broken in 2 minutes. Measured with an older test program only: 12 minutes on one
+  link. Two phones at once: not tried with ordinary ones. They share one place to knock, and when both come at once one of them is read and the
+  other repeats; on a PC both then sign in after 8 s. The far end of a call is a program on a PC.
+- **3G phone:** reads a cell's settings and signs in as any phone does; tried on our own cell only, over a cable. Online after 6 s,
+  encrypted; 121 of 121 pings answered in 10 minutes, after 1 s on the mean; a name after 0.7 s, a small web page at 0.35 kB/s; text
+  messages both ways, up to 330 letters tried, also when it rested: there about 3 s after they were sent. It kept one link for 22 minutes,
+  through three rests of 190 s. When the cell was off for 18 s, it signed in again by itself. It follows the cell when its crystal drifts
+  with the chip's warmth: 2 ppm in that run. Phone calls are not possible with one radio, nor are cells that put their phones on a
+  dedicated channel at once: there a phone must send and hear at the same time.
 
 </details>
 

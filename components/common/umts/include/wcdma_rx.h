@@ -19,7 +19,8 @@ enum {
 	WCDMA_WIN = 32,                     /* half-chips kept before and after a slot's first 256 chips */
 	WCDMA_FRAME_BITS = 270,             /* P-CCPCH: 9 symbols a slot, the first 256 chips are the SCH's */
 	WCDMA_BCH_BITS = 246,
-	WCDMA_S_BITS = 1200,                /* S-CCPCH on code 1 of 64, frame aligned: 80 bits a slot, 8 of the TFCI then 72 of data */
+	WCDMA_S_BITS = 1200,                /* of a S-CCPCH's frame at most: spreading factor 64 */
+	WCDMA_STEPS = 512, WCDMA_WORK_BYTES = 36 * WCDMA_STEPS,    /* the longest code block with its tail; work space for one: soft bits, bits, choices */
 };
 enum wcdma_stage { WCDMA_SEARCH, WCDMA_FRAMES, WCDMA_CODE, WCDMA_TRACK };   /* slot; frame and code group; code; reading */
 
@@ -29,7 +30,9 @@ struct wcdma_rx {
 	float rate0;                        /* units a slot is longer than 128,000 by what is known of the sample clock (a crystal value) */
 	void (*block)(struct wcdma_rx *rx, const uint8_t bits[WCDMA_BCH_BITS]);   /* a BCH block with a good CRC, a bit a byte */
 	void (*later)(struct wcdma_rx *rx, const int8_t *f0, const int8_t *f1, int odd);   /* not NULL: two frames' bits are ready, the caller decodes them in its own time with wcdma_rx_bch() */
-	void (*sccpch)(struct wcdma_rx *rx, const int8_t bits[WCDMA_S_BITS]);   /* not NULL: a whole frame's S-CCPCH bits, +-32 at half the pilot's amplitude */
+	void (*sccpch)(struct wcdma_rx *rx, const int8_t *bits, int frame);   /* not NULL: the bits of a S-CCPCH frame that began in this frame, 2 a symbol, +-32 at half the pilot's amplitude */
+	uint8_t s_log2sf, s_offset;         /* which S-CCPCH: wcdma_rx_sccpch() */
+	uint16_t s_signs;
 
 	/* What was found. */
 	enum wcdma_stage stage;
@@ -66,20 +69,22 @@ struct wcdma_rx {
 	float phase;                        /* of the carrier offset at the slot's start */
 	float cand_e[8], cand_x[8][2];      /* the 8 codes of the group: pilot energy, and its turn from symbol to symbol */
 	uint8_t cand_seen, have_prev, locked, tti;
-	int8_t fill, miss, fails;
+	int8_t fill, fails;
+	uint8_t miss;
 	int8_t soft[2][WCDMA_FRAME_BITS];   /* P-CCPCH bits of this frame and the one before; positive: 0 */
-	int8_t soft2[WCDMA_S_BITS];         /* S-CCPCH bits of this frame */
+	int8_t soft2[WCDMA_S_BITS];         /* S-CCPCH bits of its frame under way, */
+	uint8_t fill2;                      /* so many times 256 chips of it are there; 255: none */
 	volatile uint32_t codes;            /* counts the changes of the code below; odd: being made */
 	uint32_t seq;                       /* the lean way: the last slot taken */
-	uint16_t turns;                     /* the caller's, from the master block (turns.h): the cell is silent by turns, period in frames; 0: no */
-	int sfn0;                           /* then: this frame's SFN is frame + sfn0 */
-	uint8_t hold;                       /* this slot may be one of the cell's silences: no loop follows it */
+	int sfn0;                           /* the caller's, from the broadcast: this frame's SFN is frame + sfn0 */
+	uint8_t faint, dark, looks; uint16_t gone;     /* this slot has nothing to follow; so many of this frame, and in a row; looks after a gap */
+	float sch, level;                   /* the usual power of a slot's P-SCH and pilot */
 	float dc[2];                        /* the receiver's DC */
 	union {                             /* never needed together */
 		int32_t d[WCDMA_HC][2];         /* slot search: the sum for every half-chip of a slot */
 		struct {
 			uint32_t zi[1200], zq[1200];        /* the scrambling code of a frame, a bit a chip; 0: +1 */
-			uint8_t trace[270 * 32];            /* the decoder's choices */
+			uint8_t work[WCDMA_WORK_BYTES];     /* the decoders' (one task's) */
 		};
 	};
 };
@@ -143,10 +148,22 @@ void wcdma_rx_slot(struct wcdma_rx *rx, struct wcdma_lean *l, const struct wcdma
 /* The P-CCPCH bits of two frames (odd: the second one's count is odd) decoded and counted, the block handed to block(). */
 void wcdma_rx_bch(struct wcdma_rx *rx, const int8_t *f0, const int8_t *f1, int odd);
 
-/* An S-CCPCH frame with a paging channel (240 bits, rate matching attribute 230) and a FACH (168 bits, 220), a block
- * of each or none, flexible positions, TFCI = paging blocks + 2 x FACH blocks (25.212 4.2, 4.3.3).
- * wcdma_sccpch_tfci: 0 = nothing was sent. wcdma_sccpch_decode: the blocks of that TFCI (first bit = top bit of byte 0);
- * returns bit 0: the paging block's CRC is good, bit 1: the FACH block's. trace: 264 x 32 bytes of work space. */
-int wcdma_sccpch_tfci(const int8_t f[WCDMA_S_BITS]);
-int wcdma_sccpch_decode(const int8_t f[WCDMA_S_BITS], int tfci, uint8_t pch[30], uint8_t fach[21], uint8_t *trace);
+/* The S-CCPCH to read: spreading factor 2^log2sf (64 to 256), one of the first sixteenth of its codes, frames that begin offset x 256 chips after ours. */
+void wcdma_rx_sccpch(struct wcdma_rx *rx, unsigned log2sf, unsigned code, unsigned offset);
+
+/* The cell's answer to a knock on the AICH, from a capture that begins 512 chips and more before the access slot in which it comes. Only its first
+ * half is read, so that the message can still begin in time: signature s is not told from s + 8, which matters only when both are answered at once. */
+enum { WCDMA_AI_SYMBOLS = 7 };
+struct wcdma_ai {
+	const struct wcdma_rx *rx;
+	double at;                          /* from the capture's first sample to the slot's first chip, in units */
+	unsigned chip;                      /* that chip's number in the frame */
+	uint16_t signs; uint8_t signature;
+	int32_t dc[2];
+	int shift;                          /* found: the slot begins so many samples later */
+	float level, pilot;                 /* the answer against its power as the cell tells it: 1, -1 or 0; how steady the pilot is: 1, noise 0.14 */
+};
+void wcdma_ai_start(struct wcdma_ai *ai, const struct wcdma_rx *rx, double at, unsigned chip, unsigned code, unsigned signature);
+void wcdma_ai_time(struct wcdma_ai *ai, const uint32_t *words);     /* first, with the capture up to 64 samples before the slot: its place, by the pilot. words: sample 0 */
+int wcdma_ai_read(struct wcdma_ai *ai, const uint32_t *words, float amplitude);   /* then, with so many symbols of the slot: 1: go on, -1: no, 0: no answer. amplitude: its against the pilot's */
 #endif

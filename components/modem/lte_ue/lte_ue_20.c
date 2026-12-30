@@ -997,6 +997,20 @@ static void reply_watch(uint32_t sf)
 	}
 }
 
+/* The crystal moves with the chip's temperature, and the receiver takes only a small offset off well: past cfo_steer_hz the LOs follow,
+ * between two looks and with nothing staged. */
+static void steer(void)
+{
+	if (fabsf(cell.cfo_hz) <= cfo_steer_hz) return;
+	const int32_t was = xtal_ppb, rest = esp_sdr_get_lo_residual_hz();
+
+	unstage();
+	xtal_ppb -= (int32_t)lroundf(cell.cfo_hz * 1000.0f / LTE20_DL_MHZ);
+	if (radio_prepare() == 0) (void)lte20_tune_all(&a.rest);
+	cell.cfo_hz += (float)(xtal_ppb - was) * 1e-3f * LTE20_DL_MHZ - (float)(esp_sdr_get_lo_residual_hz() - rest);
+	l20_cfo_hz = cell.cfo_hz;
+}
+
 /* A new sync within a link: the steering takes small steps only and does not come back from a large error. The subframe
  * numbers go on; without a sync nothing changes. */
 static void resync(void)
@@ -1103,6 +1117,7 @@ static void session(struct rach_dl_state *dl)
 		if (a.over || !s3_softsim_hold_keep()) break;
 		if (a.up ? s3_softsim_udp()->holes || a.failed >= knock_max || a.gone >= gone_max :
 			 ms_of(sf) >= patience()) break;
+		steer();
 		answer(dl, sf);
 		if (a.released) break; /* the keys are gone: nothing more on this link */
 		link_start(sf);
@@ -1399,7 +1414,7 @@ static int sync20(void)
  * xtal_keep_ppb from the stored one, so the next boot starts there. */
 static void xtal_keep(void)
 {
-	enum { xtal_keep_ppb = 500 };
+	enum { xtal_keep_ppb = 2000 };	/* the temperature moves it all the time */
 	int32_t stored;
 
 	if (!xtal_learned) return;
@@ -1600,6 +1615,7 @@ bool ue20_rest(unsigned id, const uint8_t tmsi[5])
 		search_at = sdr_cycles64() + search_s * 1000000ULL * cycles_per_us;
 		return false;
 	}
+	steer();
 	const uint32_t sf = sf_after(2000), steered = radio_steered();
 	const uint32_t page = sf + esp_sdr_paging_wait(&lte20_sib2, id, (cell.sfn0 + sf / 10U) % 1024U, sf % 10U);
 

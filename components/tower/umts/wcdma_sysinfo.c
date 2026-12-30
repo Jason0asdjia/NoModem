@@ -256,7 +256,6 @@ void wcdma_bch_block(unsigned sfn, uint8_t out[31])
 		}
 		for (unsigned k = 222 * seg, end = k + take; k < end; k++)
 			put((unsigned)store[sib_at[i] + (k >> 3)] >> (7U - (k & 7U)), 1);
-		if (UMTS_TURNS && i == MIB && wpos <= TURNS_MARK_AT) { wpos = TURNS_MARK_AT; put(TURNS_MARK, 12); put(TURNS_LOG2, 4); }   /* in the padding: silent by turns */
 		return;
 	}                               /* nothing scheduled: noSegment = 0, and padding 0 (12.1.3) */
 }

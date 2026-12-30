@@ -12,7 +12,7 @@
 
 struct umts_cell_set {
 	bool barred;
-	bool big;		/* data in blocks of 360 bits, both ways: 2.5 times as fast. Not with our own phone, which reads the small ones only */
+	bool big;		/* data in blocks of 360 bits, both ways: 2.5 times as fast */
 	bool cipher;		/* UEA1, on both sides, for a phone that can; no calls then: speech has none here */
 	bool fast;		/* packets on a dedicated channel. With a second board as ear only */
 	uint16_t starts;	/* how often the cell was started: the area code and value tags follow it, so that a phone that still thinks it is signed in does it anew */

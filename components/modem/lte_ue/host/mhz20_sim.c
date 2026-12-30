@@ -340,7 +340,7 @@ static void pss_words(uint32_t *words, size_t count, double t0)
 	const long n = sf_at(t0 + LAT + 6933 * 15.0 * 2) / 5 * 5;
 	const double at = (sf_start(n) - t0 - LAT) / 15.0 + 6933;
 	cs_synth_words(words, (int)count, at > -4000 && at < 40000 && n <= vanished && !fade ? (int)lround(at) : 40000, cfg.hidden ? cell_pci + 6 : cell_pci, (int)(n % 10),
-		       (float)((cfg.ppb - corr) * -1e-3 * cell_dl_mhz), 150, 10, &seed);
+		       (float)true_cfo(cell_dl_mhz), 150, 10, &seed);
 }
 void l20_harq_age(uint32_t sf) { (void)sf; }
 int lte_regs_make(int id, int nprb, int res_, bool ext, struct lte_regs *out) { (void)out; return id == cell_pci && nprb == 100 && res_ == 2 && !ext ? 0 : -1; }
@@ -377,7 +377,7 @@ int lte20_refine(const struct esp_sdr_rx_span *s, int nominal, int radius, bool 
 		return nominal + (int)(lrand48() % (2 * 24 + 1)) - 24;
 	}
 	cpu(600);
-	if (hz) *hz = (float)((cfg.ppb - corr) * -1e-3 * cell_dl_mhz + 30 * (drand48() - 0.5));
+	if (hz) *hz = (float)(true_cfo(cell_dl_mhz) + 30 * (drand48() - 0.5));
 	return (*locked ? (int)lround(at) : nominal) + slot;
 }
 
@@ -387,7 +387,8 @@ static const struct air *see20(const struct esp_sdr_rx_span *s, int start, unsig
 	play();
 	*n = sf_at((double)s->t0 + LAT + start * 6.0);
 	if (cfg.vanish && vanished > *n && link_ms() > cfg.vanish) vanished = *n;
-	return *n < 0 || *n > vanished || *n > c.done || (unsigned)(*n % 10) != sf || fabs(sample40(s, *n) - start) > 90 || mhz != (uint32_t)cell_dl_mhz ?
+	return *n < 0 || *n > vanished || *n > c.done || (unsigned)(*n % 10) != sf || fabs(sample40(s, *n) - start) > 90 || mhz != (uint32_t)cell_dl_mhz ||
+	       (cfg.warm && fabs(true_cfo(cell_dl_mhz)) > 2500) ?	/* taken off symbol by symbol only */
 	       NULL : &air[*n % NAIR];
 }
 
@@ -592,7 +593,7 @@ static bool over(void)
 	if (app.kind == TCP) return me.seen == page;
 	if (cfg.texts) return app.got && texts_go();
 	if (cfg.shy && app.links && ms_since(app.down_at) > 15000) res->stuck++, app.down_at = now;
-	if (app.kind == LONG || app.kind == IDLE) return app.links && ms_since(app.up_at) > 70000;
+	if (app.kind == LONG || app.kind == IDLE) return app.links && ms_since(app.up_at) > (cfg.warm ? 180000 : 70000);
 	return app.got >= app.want;
 }
 static void hold_dl(void *arg, const uint8_t *ip, size_t size)
@@ -647,6 +648,7 @@ static void child(unsigned seed)
 	app.kind = (enum kind)cfg.sr_hold;
 	app.want = (const unsigned[]){1, 10, 20, 0, 200, 200, 10, ARRAY_SIZE(res->wait)}[app.kind];
 	if (cfg.every) app.want = 24;
+	if (cfg.warm && app.kind == LONG) app.want = 500;
 	me = (struct end){.side = 0, .all = request};
 	srv = (struct end){.side = 1};
 	for (; !res->answered && res->tries < max_tries; res->tries++) {
@@ -706,6 +708,8 @@ int main(int argc, char **argv)
 		{"text messages", false, -20000, -20000, 20, 0, 1.0, 0, 95, .texts = true},
 		{"a text wakes the phone", false, -20000, -20000, 20, 0, 1.0, 0, 95, .quiet = 10000, .texts = true},
 		{"text messages, 10 % lost", false, -20000, -20000, 20, 0, 1.0, 10, 90, .texts = true},
+		{"3 min, the crystal warms", false, -20000, -20000, 20, LONG, 1.0, 0, 95, .warm = 6000},
+		{"10 min, warming, rests", false, -20000, -20000, 20, QUIET, 1.0, 0, 95, .quiet = 5000, .warm = 6000},
 	};
 	unsigned runs = 12, only = 99, seed0 = 1, failed = 0;
 	for (int i = 1; i < argc; i++) {
@@ -746,7 +750,7 @@ int main(int argc, char **argv)
 		for (unsigned i = 0; i < runs && cfg.quiet; i++) for (unsigned j = 0; j < 40 && n < 1000; j++) if (r[i].wait[j]) waits[n++] = r[i].wait[j];
 		qsort(waits, n, sizeof(*waits), by_value);
 		/* A block the cell lost must be sent again on the same link: at most 1.5 links a run. A release is not seen at all. */
-		const bool ok = !blind && !crashed && !t[8] && !broken && t[0] * 100 >= cfg.min_ok * runs && (!(cfg.false_ack || cfg.moves) || 2 * t[10] <= 3 * runs) && (!(cfg.quiet || cfg.sr_hold == AGAIN) || t[10] <= runs + runs / 8) && (!cfg.every || n * 100 >= 85 * 24 * runs) && !stuck &&
+		const bool ok = !blind && !crashed && !t[8] && !broken && t[0] * 100 >= cfg.min_ok * runs && (!(cfg.false_ack || cfg.moves) || 2 * t[10] <= 3 * runs) && (!(cfg.quiet || cfg.sr_hold == AGAIN) || t[10] <= runs + runs / 8) && (!cfg.warm || cfg.sr_hold != LONG || t[9] >= 175 * runs) && (!cfg.every || n * 100 >= 85 * 24 * runs) && !stuck &&
 				claimed <= 3 + e[s_read] / 25;	/* blocks we acknowledged and never read */
 		failed += !ok;
 		printf("%-24s done %u/%u, attached %u, %.2f sign-ins, %.2f links, %u packets down, %u/%u ms, %u crashed%s %s\n", cfg.name, t[0], runs,

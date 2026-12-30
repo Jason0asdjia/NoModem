@@ -29,6 +29,7 @@ enum umts_step { UMTS_NOTHING, UMTS_IDENTITY, UMTS_TURN /* wait until the other 
 struct umts_side {
 	uint8_t step, request;		/* request: the message that began it */
 	uint8_t who, ksi, failures;
+	bool served;			/* the phone's own text is done: it has confirmed our report */
 	bool asked, secure;
 	uint8_t rand[16], xres[8], ik[16], ck[16];
 };

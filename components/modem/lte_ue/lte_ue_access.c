@@ -331,8 +331,12 @@ int rach_run(struct lte_ue *ue, struct rach_options *options)
 	lte_note(ue, LTE_NOTE_RADIO);
 	int ret = msg3_real_prepare_rach_request(options->ccch);
 	if (ret != 0) return ret;
-	/* -ERANGE (a PLL setting outside its window) is not an error here. */
-	ret = esp_sdr_set_freq_corr_ppb(ue->config.xtal_ppb);
+	/* The crystal's error as the last cell showed it: the temperature moves it by several ppm, and the sync reaches 3. Three times no
+	 * cell: 5 ppm above, then below. (A knock keeps its session's.) -ERANGE, a PLL setting outside its window, is no error here. */
+	static const int16_t beside[] = {0, 5000, -5000};
+	const int32_t ppb = ue->knock.trying ? esp_sdr_get_freq_corr_ppb() : ue->config.xtal_ppb + beside[ue->no_cell / 3U % 3U];
+	if (ppb != esp_sdr_get_freq_corr_ppb()) esp_sdr_fastlock_reset();
+	ret = esp_sdr_set_freq_corr_ppb(ppb);
 	if (ret != 0 && ret != -ERANGE) {
 		lte_error(ue, "rar_catch: cal %d", ret);
 		return ret;
@@ -341,7 +345,10 @@ int rach_run(struct lte_ue *ue, struct rach_options *options)
 	lte_note(ue, LTE_NOTE_SYNC);
 	if (!ue->knock.trying) {
 		ret = rach_apply_system_info(ue, options);
+		ue->no_cell = ret == -ENOMSG ? ue->no_cell + 1U : 0;
 		if (ret != 0) return ret;
+		const float off = esp_sdr_dl_get_cfo();
+		ue->config.xtal_ppb = ppb - (fabsf(off) > 1000.0f ? (int32_t)lroundf(off * 1000.0f / cell_dl_mhz) : 0);	/* for the next access */
 	}
 	ret = rach_prepare_dmrs(ue, options);	/* the cell's number is known now */
 	/* Cache the corrected UL PLL profiles before the timed sequence. */

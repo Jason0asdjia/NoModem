@@ -245,6 +245,28 @@ static int e_ini(int n_ij, int dn, int f, unsigned column)
 	return (2 * s[column] * (dn < 0 ? -dn : dn) + 1) % (2 * n_ij);
 }
 
+unsigned dch_ul_code(const struct dch_cfg *c, unsigned cfn, unsigned j, const uint8_t *const x[DCH_TRCHS], uint32_t out[DCH_BITS])
+{
+	struct plan p;
+	uint8_t y[DCH_FRAME];
+	unsigned n = 0;
+	ul_plan(c, j, &p);
+	for (unsigned i = 0; i < DCH_TRCHS; i++) {
+		const unsigned f = c->t[i].frames, col = column(&c->t[i])[cfn % f];
+		const int minus = 2 * (p.dn[i] < 0 ? -p.dn[i] : p.dn[i]), plus = 2 * p.n[i];
+		int e = p.dn[i] ? e_ini(p.n[i], p.dn[i], (int)f, col) : 1;
+		for (unsigned m = 0; m < p.n[i]; m++) {
+			const uint8_t v = x[i][m * f + col];
+			e -= minus;
+			if (p.dn[i] < 0) { if (e <= 0) e += plus; else y[n++] = v; }
+			else for (y[n++] = v; e <= 0; e += plus) y[n++] = v;
+		}
+	}
+	memset(out, 0, DCH_BITS * sizeof(*out));
+	for (unsigned k = 0, rows = p.data / 30U; k < p.data; k++) out[k >> 5] |= (uint32_t)y[k % rows * 30U + wcdma_col30[k / rows]] << (k & 31U);
+	return p.data;
+}
+
 WCDMA_HOT void dch_ul_frame(struct dch_rx *r, unsigned cfn, unsigned j, const int8_t *soft)
 {
 	const struct dch_cfg *const c = r->c;

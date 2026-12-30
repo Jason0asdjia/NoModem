@@ -21,13 +21,14 @@ struct umts_ue {
 	umts_uia uia;
 	umts_uea uea;			/* NULL: "no cipher" is all we can */
 	void (*ip_in)(void *context, const uint8_t *ip, size_t size);
-	void (*text_in)(void *context, const char *from, const char *text);
+	struct nr_inbox *inbox;		/* the texts that come; NULL: none are read */
 	void *context;
 	bool dch;			/* it can have a dedicated channel for packets (its owner then turns umts_link_data()'s blocks); else it refuses one */
 	const char *apn;		/* length-prefixed labels ("\3lab"), NULL: the network's own choice */
 	/* To read. */
 	uint8_t state;
 	uint8_t failures;		/* connections that did not come about */
+	bool dedicated;			/* the cell's connection setup was for a dedicated channel: not taken */
 	uint8_t refusals;		/* challenges that were not right, of both sides together */
 	uint8_t text_state;		/* the last text sent: enum nr_text_kind: _MESSAGE on its way, _REPORT delivered, _FAILED */
 	bool mute;			/* the data bearer's setup was not whole: what comes on it is dropped (as one commercial phone seems to do) */
@@ -48,6 +49,7 @@ struct umts_ue {
 	uint16_t route;
 	uint8_t want, tries, numbers;	/* want: 1 circuits, 2 packets, 4 data; numbers: of this connection's circuit messages */
 	uint8_t size, text[190], ref;	/* the text that is to go */
+	bool passing;			/* the text that failed may go again, as it was, after a few seconds; the owner clears it if it gives up */
 	char dial[UMTS_NUMBER];		/* the number that is to be called; "": none */
 	uint8_t call_head;		/* the call's transaction, as we name it */
 	bool session;			/* the network has our session, perhaps without its bearer */
@@ -65,7 +67,8 @@ void umts_ue_lost(struct umts_ue *u, uint32_t now);	/* the cell was out of reach
 /* A call to this number; one that comes is answered at once. 0, -EBUSY, -ENOTCONN. umts_ue_hangup(): ours ends it. */
 int umts_ue_call(struct umts_ue *u, const char *number, uint32_t now);
 void umts_ue_hangup(struct umts_ue *u);
-int umts_ue_send_text(struct umts_ue *u, const char *number, const char *text, uint32_t now);	/* 0, -EBUSY, -EINVAL, -ENOTCONN: not registered with the circuits' side */
+/* Part 0 and so on of a text; number NULL: "there is room again". 0, -EBUSY, -ENOENT: no such part, -ENOTCONN: not registered with the circuits' side */
+int umts_ue_send_text(struct umts_ue *u, const char *number, const char *text, unsigned part, uint32_t now);
 bool umts_ue_paged(struct umts_ue *u, const uint8_t block[30], uint32_t now);	/* a block of the PCH; true: it was for us, we come */
 void umts_ue_leave(struct umts_ue *u);			/* detach, switched off */
 #endif

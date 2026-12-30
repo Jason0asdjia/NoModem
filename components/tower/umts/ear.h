@@ -63,14 +63,13 @@ struct ear_hit {
 	float ratio;                  /* its power against the mean of signatures 8 to 15, which nobody uses (the noise) */
 	float hz;                     /* carrier offset, within +-3.7 kHz */
 };
-/* Knocks that begin at e[0], e[1], .. e[count - 1] (half a chip apart; e holds 1024 EAR_SEGS + count values): the strongest of signatures 0 to 7.
- * mine (or NULL): in the same pass the strongest of the one signature `own`, which may lie under a stronger knock of another at the same place. */
-void ear_prach(const struct ear_code *c, const int32_t *e, int count, struct ear_hit *hit, int own, struct ear_hit *mine);
+/* Knocks that begin at e[0], e[1], .. e[count - 1] (half a chip apart; e holds 1024 EAR_SEGS + count values): the strongest of signatures 0 to 7. */
+void ear_prach(const struct ear_code *c, const int32_t *e, int count, struct ear_hit *hit);
 
 /* ---- the 20 ms message, one block of 168 or 360 bits ------------------------------------------------------------- */
 struct ear_sym {                                /* its symbols, slot by slot */
 	float zc[10 * EAR_SLOTS][2];            /* control */
-	int16_t zd[EAR_NDATA][2];               /* data: a quarter of the sums (the noise is 60 of these steps then, or 30: thin) */
+	int16_t zd[EAR_NDATA][2];               /* data: a quarter of the sums (the noise is 60 of these steps then) */
 	uint32_t inner;                         /* the signature's 16 chips, 1: -1 */
 	int8_t outer[16];                       /* the control code's sign for each 16 chips */
 };
@@ -86,9 +85,8 @@ struct ear_msg {
 };
 enum { EAR_TRACE = 33 * EAR_STEPS };            /* the decoder's work space: its choices, the bits */
 /* Slot by slot (s = 0 .. 29) while the ring fills: the message with signature sig whose first chip begins at byte `at`; the ring must hold the bytes
- * to at + 2560 (s + 1) step + 2. thin: from a quarter of the chips, in a third of the time: 6 dB are given away, blocks of 168 bits only. */
+ * to at + 2560 (s + 1) step + 2. */
 void ear_rach_slot(const struct ear_code *c, const struct ear_rec *r, double at, double step, int sig, int s, struct ear_sym *m, struct ear_desk *d);
-void ear_rach_thin(const struct ear_code *c, const struct ear_rec *r, double at, double step, int sig, int s, struct ear_sym *m, struct ear_desk *d);
 void ear_rach_soft(struct ear_sym *m, struct ear_msg *out);     /* then: the soft bits; m is not needed any more: trace may lie over it */
 int ear_rach_end(struct ear_msg *m, uint8_t trace[EAR_TRACE]);  /* and the block: is its CRC right? */
 

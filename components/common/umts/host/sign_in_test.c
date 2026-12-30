@@ -49,8 +49,10 @@ static void entropy(void *to, size_t n) { for (uint8_t *p = to; n--;) *p++ = (ui
 static bool lost(void) { return (unsigned)rand() % 100 < loss; }
 static void ip_in(void *context, const uint8_t *ip, size_t size) { (void)context; if (size >= 28 && ip[9] == 1 && ip[20] == 0) pings++; else answers++; }
 
-static char came[2][190];			/* the last text: at the phone, at the cell */
-static void text_at_phone(void *context, const char *from, const char *text) { (void)context, snprintf(came[0], sizeof(came[0]), "%s %s", from, text); }
+static char came[2][400];			/* the last text: at the phone, at the cell */
+static bool no_room;
+static bool text_at_phone(void *context, const char *from, const char *text) { (void)context; if (!no_room) snprintf(came[0], sizeof(came[0]), "%s %s", from, text); return !no_room; }
+static struct nr_inbox box = {.in = text_at_phone};
 static void text_at_cell(void *context, unsigned who, const char *to, const char *text) { (void)context, (void)who, snprintf(came[1], sizeof(came[1]), "%s %s", to, text); }
 
 static void begin(unsigned percent, const char *name)
@@ -166,12 +168,12 @@ static void messages(void)
 	static const char *const long_one = "0123456789 abcdefghij 0123456789 abcdefghij 0123456789 abcdefghij 0123456789 abcdefghij 0123456789 abcdefghij 0123456789 abcdefghij 0123456789 abcdefghij 012345";
 	begin(0, "texts");
 	subs[0].card.imsi[14] = '1', strcpy(boxes[0].number, "99910001"), strcpy(boxes[1].number, "99910002");
-	for (unsigned i = 0; i < cards; i++) phones[i].text_in = text_at_phone;
-	check(umts_core_text(cells, "99910009", "x") == -ENOENT && umts_ue_send_text(&phones[0], "1", "x", now) == -ENOTCONN, "no such number; a phone that is not registered");
+	for (unsigned i = 0; i < cards; i++) phones[i].inbox = &box;
+	check(umts_core_text(cells, "99910009", "x") == -ENOENT && umts_ue_send_text(&phones[0], "1", "x", 0, now) == -ENOTCONN, "no such number; a phone that is not registered");
 	umts_ue_start(&phones[0], UMTS_WANT_CS | UMTS_WANT_PS, now);
 	run(20000, one_in), run(20000, all_free);
 	uint32_t from = now;
-	check(!umts_ue_send_text(&phones[0], "+15550100", "Hello cell", now) && run(20000, text_sent) && phones[0].text_state == NR_TEXT_REPORT && !strcmp(came[1], "+15550100 Hello cell"), "a text from an idle phone to the cell: there, and reported");
+	check(!umts_ue_send_text(&phones[0], "+15550100", "Hello cell", 0, now) && run(20000, text_sent) && phones[0].text_state == NR_TEXT_REPORT && !strcmp(came[1], "+15550100 Hello cell"), "a text from an idle phone to the cell: there, and reported");
 	printf("    (%u ms)\n", now - from);
 	run(20000, all_free);
 	from = now;
@@ -182,27 +184,51 @@ static void messages(void)
 	check(!umts_core_text(cells, "99910001", long_one) && run(20000, text_taken) && !strcmp(came[0] + 9, long_one), "160 letters to a phone with a data session: called on its connection");
 	pings = 0;
 	check(!ping(&phones[0], 84) && run(5000, pinged) && phones[0].online, "... the data session goes on");
-	check(!umts_ue_send_text(&phones[0], "+15550100", long_one, now) && run(20000, text_sent) && !strcmp(came[1] + 10, long_one), "160 letters from it");
+	check(!umts_ue_send_text(&phones[0], "+15550100", long_one, 0, now) && run(20000, text_sent) && !strcmp(came[1] + 10, long_one), "160 letters from it");
+	char longer[2 * 153 + 9];
+	for (unsigned i = 0; i < sizeof(longer) - 1; i++) longer[i] = (char)('a' + i % 26);
+	longer[sizeof(longer) - 1] = 0;
+	unsigned parts = 0, right = 0;
+	for (; !umts_ue_send_text(&phones[0], "+15550100", longer, parts, now) && run(20000, text_sent) && phones[0].text_state == NR_TEXT_REPORT; parts++) right += !strncmp(came[1] + 10, longer + 153 * parts, strlen(came[1] + 10));
+	check(parts == 3 && right == 3 && umts_ue_send_text(&phones[0], "+15550100", longer, 3, now) == -ENOENT, "a long one from it, in three parts");
+	no_room = true, came[0][0] = 0;
+	check(!umts_core_text(cells, "99910001", "Later") && !run(8000, text_taken) && box.full && !came[0][0] && boxes[0].size, "no room for a text: the cell keeps it");
+	no_room = box.full = false;
+	check(!umts_ue_send_text(&phones[0], NULL, NULL, 0, now) && run(20000, text_sent) && phones[0].text_state == NR_TEXT_REPORT && (run(20000, text_taken) || paging(120000, text_taken)) && !strcmp(came[0], "15550100 Later"), "\"room again\": taken, and the text comes once more");
+	run(60000, all_free);
 	if (trace) fclose(trace);		/* tshark takes all blocks for one phone's */
 	trace = NULL;
 	umts_ue_start(&phones[1], UMTS_WANT_CS, now), run(20000, NULL);
 	run(60000, all_free);
 	came[0][0] = 0;
-	check(!umts_ue_send_text(&phones[0], "99910002", "Hello neighbour", now) && run(20000, text_sent) && paging(30000, NULL) == false && !strcmp(came[0], "99910001 Hello neighbour") && !boxes[1].size, "from one phone to the other, which is idle");
+	check(!umts_ue_send_text(&phones[0], "99910002", "Hello neighbour", 0, now) && run(20000, text_sent) && paging(30000, NULL) == false && !strcmp(came[0], "99910001 Hello neighbour") && !boxes[1].size, "from one phone to the other, which is idle");
 	run(30000, all_free);
 	subs[0].here[UMTS_CS] = false;
-	check(!umts_ue_send_text(&phones[0], "+15550100", "lost", now) && run(20000, text_sent) && phones[0].text_state == NR_TEXT_FAILED && !phones[0].side[0].registered, "a cell that does not know the phone any more: refused, so that it registers again");
+	check(!umts_ue_send_text(&phones[0], "+15550100", "lost", 0, now) && run(20000, text_sent) && phones[0].text_state == NR_TEXT_FAILED && !phones[0].side[0].registered, "a cell that does not know the phone any more: refused, so that it registers again");
 	unsigned good = 0;
 	for (unsigned i = 0; i < 40; i++) {
 		srand(900 + i), begin(10, NULL);
-		strcpy(boxes[0].number, "99910001"), phones[0].text_in = text_at_phone;
+		strcpy(boxes[0].number, "99910001"), phones[0].inbox = &box;
 		umts_ue_start(&phones[0], UMTS_WANT_CS | UMTS_WANT_PS, now), run(40000, one_in), run(40000, all_free);
 		came[0][0] = came[1][0] = 0;
 		(void)umts_core_text(cells, "99910001", "down"), (void)paging(30000, text_taken), run(30000, all_free);
-		(void)umts_ue_send_text(&phones[0], "+15550100", "up", now), run(30000, text_sent);
+		(void)umts_ue_send_text(&phones[0], "+15550100", "up", 0, now), run(30000, text_sent);
 		good += !strcmp(came[0], "15550100 down") && !strcmp(came[1], "+15550100 up") && phones[0].text_state == NR_TEXT_REPORT;
 	}
 	check(good == 40, "10 % of all blocks lost: 40 phones, a text each way");
+	unsigned full = 0, again = 0;
+	good = 0;
+	for (unsigned i = 0; i < 40; i++) {
+		srand(950 + i), begin(10, NULL);
+		strcpy(boxes[0].number, "99910001"), came[0][0] = 0, box = (struct nr_inbox){.in = text_at_phone};
+		phones[0].inbox = &box, umts_ue_start(&phones[0], UMTS_WANT_CS | UMTS_WANT_PS, now), run(40000, one_in);
+		for (parts = 0; parts < 3 && !umts_ue_send_text(&phones[0], "99910001", longer, parts, now) && run(30000, text_sent) && (phones[0].text_state == NR_TEXT_REPORT || (phones[0].passing && ++again < 400));) {
+			if (phones[0].text_state == NR_TEXT_REPORT) parts++;
+			else run(3000, NULL);
+		}
+		run(60000, text_taken), full += parts == 3, good += !strcmp(came[0] + (came[0][0] ? 9 : 0), longer);
+	}
+	check(good == 40, "... and 40 phones with a long one to their own number, there in one piece");
 }
 
 static bool speaks(void) { return phones[0].call == UMTS_CALL_ACTIVE && phones[0].speech && cells[0].call == UMTS_CALL_ACTIVE && cells[0].speech; }

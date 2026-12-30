@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* The phone behind lte_netif for minutes (nr_hold.c, nr_connect.c, nr_air.c as they are) with the cell's core (nr_core.c), on a clock that only moves by what
  * they do. Made up: the signals (a slot is heard or lost), the search, the access, and the cell's loop, which does one thing at a time as nr_gnb.c. What is
- * tried: rest and page, texts, packets, a cell that goes away, forgets, refuses. Card: TS 35.208 test set 1, network 001-01. */
+ * tried: rest and page, texts, packets, a cell that goes away, forgets, refuses, a crystal that warms up and cools down. Card: TS 35.208 test set 1, network 001-01. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +29,7 @@ static bool verbose;
 static int bad;
 static void check(bool ok, const char *what) { printf("  %-112s %s\n", what, ok ? "ok" : "FAIL"), bad += !ok; }
 
-/* The cell: one connection, a block or an order at a time, 12 slots each. */
+/* The cell: one connection, a block or an order at a time, 13 slots each: a phone that listens in every second one hears it in the end. */
 static struct nr_gnb gnb;
 static struct tower_net net;
 static struct nr_sub subs[1];
@@ -39,7 +39,27 @@ static struct { bool off, live, asked, got /* the last order's block */, ndi_dow
 static int accesses, pages, texts, tpc_up = 1;
 static char came[164];
 static const uint64_t cell_t0 = 777777;
-static int slot_of(uint64_t cycles) { return (int)((cycles + 24000 - cell_t0) / 240000); }
+
+/* The board's crystal is so much too fast (ppb): from 0 to `swing` and back, 1 ppm in 20 s. Its cycles as the cell's: */
+static double swing, warm_from, hot, real = 1000000, corr;	/* hot: always so much more; corr: what the radio was told */
+static uint64_t seen_at = 1000000;
+static double fast(void)
+{
+	const double way = fabs(swing), at = fmod((real / 240e6 - warm_from) * 50, 2 * way + 1);
+	return hot + copysign(at < way ? at : fmax(0, 2 * way - at), swing);
+}
+static double real_at(uint64_t cycles)
+{
+	for (uint64_t step; seen_at < now; seen_at += step) step = now - seen_at < 24000000 ? now - seen_at : 24000000, real += (double)step * (1 - fast() * 1e-9);
+	return real + (double)(int64_t)(cycles - seen_at) * (1 - fast() * 1e-9);
+}
+static int slot_of(uint64_t cycles) { return (int)((real_at(cycles) + 24000 - (double)cell_t0) / 240000); }
+static double off_ppb(void) { return corr - fast(); }	/* the cell's frequencies against the radio's */
+static double worst_ppb, worst_us;	/* what was sent: its frequency, its time */
+static void sent_with(double ppb, uint64_t cycles, int slot)
+{
+	worst_ppb = fmax(worst_ppb, fabs(ppb - off_ppb())), worst_us = fmax(worst_us, fabs(real_at(cycles) - (double)cell_t0 - 240000.0 * slot) / 240);
+}
 static bool lost(void) { return cell.off || rand() % 100 < cell.loss; }
 static void text_at_cell(void *context, unsigned who, const char *to, const char *what) { (void)context, (void)who, (void)to, strcpy(came, what), texts++; }
 
@@ -51,9 +71,9 @@ static bool cell_to(int n)
 		if (cell.off || !cell.live) continue;
 		nr_core_tick(&core, t);
 		if (!nr_core_live(&core)) cell.live = false;
-		if ((int)t < cell.free || !cell.live) continue;
+		if ((int)t < cell.free || !cell.live || (int)t % 20 == nr_gnb_sib1_slot) continue;	/* that one is SIB1's */
 		if (cell.sent == BLOCK && ++cell.copies < 4) {	/* no answer came */
-			cell.free = (int)t + 12;
+			cell.free = (int)t + 13;
 			if ((int)t == n) return cell.slot++, true;
 			continue;
 		}
@@ -61,24 +81,28 @@ static bool cell_to(int n)
 		if (nr_core_dl(&core, cell.block, cell.bytes = 133, t) > 0) cell.sent = BLOCK, cell.ndi_down = !cell.ndi_down, cell.copies = 0;
 		else if (cell.asked || nr_core_grant(&core)) cell.sent = ORDER, cell.ndi_up ^= cell.got, cell.got = false;	/* else the same block again */
 		if (cell.sent == NONE) continue;
-		cell.free = (int)t + 12;
+		cell.free = (int)t + 13;
 		if ((int)t == n) return cell.slot++, true;
 	}
 	return false;
 }
 
+static float left_hz;
 int nr_radio_slot(struct nr_dl_slot *s, uint16_t rnti, enum nr_kind kind, uint64_t at, int8_t *soft, struct nr_answer *ack, struct nr_run *r, uint8_t *out)
 {
 	const int n = slot_of(at + (uint64_t)(164 * 15.625));
 	*r = (struct nr_run){.s = s, .soft = soft, .quiet = true, .held = r->held};
 	if (at < now) return -ETIME;
 	now = at + 240 * 200;
-	const bool ours = cell_to(n) && kind == NR_TC && rnti == cell.rnti && !lost();
-	if (kind == NR_SI && n % 20 == nr_gnb_sib1_slot && !lost()) {
+	/* Off by more than 32 samples or a fifth of a tone, nothing can be read. */
+	const float late = (float)(((double)cell_t0 + 240000.0 * n - real_at(at + (uint64_t)(164 * 15.625))) / 15.625), left = (float)(off_ppb() * s->lo_khz * 1e-6) - s->cfo_hz;
+	const bool deaf = fabsf(late) > 32 || fabsf(left) > 3000;
+	const bool ours = cell_to(n) && kind == NR_TC && rnti == cell.rnti && !lost() && !deaf;
+	if (kind == NR_SI && n % 20 == nr_gnb_sib1_slot && !lost() && !deaf) {
 		r->found = 1, r->quiet = false, r->d.tbs = 8 * gnb.sib1_bytes;
 		if (soft) memcpy(out, gnb.sib1, (size_t)gnb.sib1_bytes);
 	}
-	if (kind == NR_PG && n % 10 == 0 && n / 10 % 2 && !cell.off && nr_core_page(&core, (uint32_t)(n / 10 % 1024), out) == 8 && ++pages && !lost()) r->found = 1, r->quiet = false, r->d.tbs = 64;
+	if (kind == NR_PG && n % 10 == 0 && n / 10 % 2 && !cell.off && nr_core_page(&core, (uint32_t)(n / 10 % 1024), out) == 8 && ++pages && !lost() && !deaf) r->found = 1, r->quiet = false, r->d.tbs = 64;
 	if (ours && cell.sent == BLOCK) {
 		r->d = (struct nr_dci){.tbs = 8 * cell.bytes, .ndi = cell.ndi_down, .k1 = 5, .cces = 8};
 		memcpy(out, cell.block, (size_t)cell.bytes);
@@ -88,19 +112,20 @@ int nr_radio_slot(struct nr_dl_slot *s, uint16_t rnti, enum nr_kind kind, uint64
 		r->d = (struct nr_dci){.uplink = true, .tpc = tpc_up, .prb = nr_gnb_orders.prb, .prbs = nr_gnb_orders.prbs, .mcs = nr_gnb_orders.mcs, .ndi = cell.ndi_up};
 		r->found = 1, r->quiet = false;
 	}
+	if (r->found) r->late = late, left_hz = left;
 	return r->found;
 }
-float nr_radio_offset(struct nr_run *r) { (void)r; return 0; }
+float nr_radio_offset(struct nr_run *r) { (void)r; return left_hz; }
 int8_t nr_radio_soft[NR_SOFT];
 struct nr_answer nr_radio_answer;
 static bool request;
 static int up_size;
 void nr_radio_request(void) { request = true; }
-int nr_radio_msg3(const struct nr_pusch *p, const uint8_t *block, int32_t lo, int32_t up, float hz, size_t counts[3]) { (void)block, (void)lo, (void)up, (void)hz, (void)counts; return up_size = p->tbs / 8, now += 240 * 1000, 0; }
+int nr_radio_msg3(const struct nr_pusch *p, const uint8_t *block, int32_t lo, int32_t up, float hz, size_t counts[3]) { (void)block, (void)up, (void)counts; worst_ppb = fmax(worst_ppb, fabs(hz * 1e6 / lo - off_ppb())); return up_size = p->tbs / 8, now += 240 * 1000, 0; }
 void nr_answer_for(const struct nr_air *l) { (void)l; nr_radio_answer = (struct nr_answer){.ack = true}; }
 int nr_send_lo(const struct nr_air *l, const struct nr_pusch *p) { (void)p; return l->camp.up_lo_mhz; }
 static int due_slot;
-uint32_t nr_send_cycle(const struct nr_air *l, int n, int advance) { (void)advance; due_slot = slot_of(nr_air_cycle(l, n)); return (uint32_t)nr_air_cycle(l, n); }
+uint32_t nr_send_cycle(const struct nr_air *l, int n, int advance) { (void)advance; due_slot = slot_of(nr_air_cycle(l, n)), sent_with(l->off * 1e9, nr_air_cycle(l, n), due_slot); return (uint32_t)nr_air_cycle(l, n); }
 int nr_send(const struct nr_air *l, int mhz, const size_t counts[3], uint32_t at)
 {
 	(void)l, (void)mhz, (void)counts;
@@ -128,7 +153,9 @@ void nr_access(struct nr_air *l, struct nr_access *a)
 	now += 240000ull * 40, accesses++;
 	a->step = NR_AT_PREAMBLE, a->error = 0;
 	const int n = slot_of(now);
-	(void)cell_to(n), (void)l;
+	(void)cell_to(n);
+	const int next = nr_air_next(l, 0);
+	sent_with(l->off * 1e9, nr_air_cycle(l, next), slot_of(nr_air_cycle(l, next)));
 	if (lost() || a->fill(a->context, msg3, 7) != 7) return;
 	const int what = nr_core_access(&core, 1, msg3, 7, (uint16_t)(0x4601 + accesses), (uint32_t)n, &k);
 	a->step = NR_AT_MSG3;
@@ -137,7 +164,7 @@ void nr_access(struct nr_air *l, struct nr_access *a)
 	a->rar = (struct nr_rar){.tc_rnti = 0x4601 + accesses};
 	a->bytes = nr_core_msg4(k, NULL, 0), a->dci.ndi = true;
 	(void)nr_core_msg4(k, a->block, (size_t)a->bytes);
-	cell.live = true, cell.sent = NONE, cell.asked = false, cell.ndi_down = true, cell.ndi_up = false, cell.got = true, cell.rnti = (uint16_t)a->rar.tc_rnti, cell.free = n + 12;
+	cell.live = true, cell.sent = NONE, cell.asked = false, cell.ndi_down = true, cell.ndi_up = false, cell.got = true, cell.rnti = (uint16_t)a->rar.tc_rnti, cell.free = n + 13;
 	a->step = NR_AT_ANSWER, a->ours = true;
 }
 
@@ -152,16 +179,18 @@ int nr_wide_find(const struct nr_wide *g, const int16_t *t, int pci, int slot, u
 static struct nr_found found;
 static const struct lte_ue_tower tower = {.dl_khz = NR_GNB_DL_MHZ * 1000 - 150, .pci = 0xffff}, any = {.pci = 0xffff};
 static int band_scans;
+static float window;	/* nr_scan.c's */
 static bool barred_cell;
 void nr_scan(int band, int32_t khz, bool known)
 {
-	(void)known;
-	now += 240000ull * (band ? 8000 : 1200), band_scans += band != 0;
+	now += 240000ull * (band ? 8000 : 1200) * (known ? 1 : 4), band_scans += band != 0;
+	window = !known ? 51000 : khz ? 11700 : 3900;
 	const int frame = slot_of(now) / 20 * 2;
-	found = (struct nr_found){.khz = khz ? khz : (int32_t)tower.dl_khz, .band = 1, .u = 1, .t_pss = cell_t0 + 2400000ull * (uint64_t)frame + (uint64_t)((80 + 1096 * 2) * 15.625f),
+	found = (struct nr_found){.khz = khz ? khz : (int32_t)tower.dl_khz, .band = 1, .u = 1, .hz = (float)(off_ppb() * tower.dl_khz * 1e-6),
+				  .t_pss = now - (uint64_t)((real_at(now) - (double)cell_t0 - 2400000.0 * frame) * (1 + fast() * 1e-9)) + (uint64_t)((80 + 1096 * 2) * 15.625f),
 				  .c = {.pci = gnb.pci, .mib = true, .kssb = gnb.kssb, .coreset0 = nr_gnb_coreset0, .ss0 = 6, .dmrs = 2, .sfn = frame % 1024, .signal_db = -34, .barred = barred_cell}};
 }
-const struct nr_found *nr_scan_found(int *n) { return *n = !cell.off, &found; }
+const struct nr_found *nr_scan_found(int *n) { return *n = !cell.off && fabsf(found.hz) < window, &found; }
 int scan_init(float *m) { (void)m; return 0; }
 int32_t esp_sdr_fofs_khz;
 uint32_t *esp_sdr_rx_ring_bank(unsigned int k) { (void)k; return NULL; }
@@ -172,8 +201,8 @@ void esp_sdr_fastlock_set_settle(uint32_t us) { (void)us; }
 int esp_sdr_set_freq(uint32_t mhz) { (void)mhz; return 0; }
 int32_t esp_sdr_get_lo_residual_hz(void) { return 0; }
 int32_t esp_sdr_lo_residual_at_hz(uint32_t mhz) { (void)mhz; return 0; }
-int32_t esp_sdr_get_freq_corr_ppb(void) { return 0; }
-int esp_sdr_set_freq_corr_ppb(int32_t p) { (void)p; return 0; }
+int32_t esp_sdr_get_freq_corr_ppb(void) { return (int32_t)corr; }
+int esp_sdr_set_freq_corr_ppb(int32_t p) { return corr = p, 0; }
 int esp_sdr_init(void) { return 0; }
 int esp_sdr_rx_set_gain(int g) { (void)g; return 0; }
 int esp_sdr_rx_set_lpf(int l) { (void)l; return 0; }
@@ -231,7 +260,7 @@ static const struct lte_ue_tower *where = &tower;
 static int t0;	/* the run's first second */
 static lte_ue_err_t run(int seconds, void (*plan)(int), bool pinging)
 {
-	memset(&app, 0, sizeof(app)), ping_due = false;
+	memset(&app, 0, sizeof(app)), ping_due = false, worst_ppb = worst_us = 0;
 	t0 = app.second = (int)(sdr_uptime_ms() / 1000);
 	app.stop = sdr_uptime_ms() + 1000LL * seconds, app.plan = plan, app.pinging = pinging;
 	return lte_ue_hold(&me, where, &hooks_of_app);
@@ -263,6 +292,7 @@ static void quiet_plan(int s)
 	if (s - t0 == 160) (void)lte_ue_send_text("15550100", LONG "From my sleep");
 	if (s - t0 == 220) ping_due = true;
 }
+static void rests_plan(int s) { if ((s - t0) % 195 == 194) ping_due = true; }
 static void broken_plan(int s) { app.broken = s - t0 >= 20 && s - t0 < 40; }	/* packets that nobody answers */
 static void gone_plan(int s) { if (s - t0 == 20) cell.off = true; if (s - t0 == 30) cell.off = false; }
 static void reset_plan(int s) { if (s - t0 == 20) cell.off = true; if (s - t0 == 25) restart(); }
@@ -342,6 +372,18 @@ int main(int n, char **v)
 	(void)run(60, full_plan, false);
 	printf("  (there %d ms after it was sent)\n", (int)(there_at - asked_at));
 	check(app.texts == 1 && !boxes[0].size && there_at - asked_at < 13000, "no room for a text: the cell keeps it, hears after 10 s that there is room, and sends it again");
+	for (int k = 0; k < 4; k++) {	/* warming up and cooling down, both ways */
+		char line[120];
+		restart(), swing = k % 2 ? -6000 : 6000, warm_from = real / 240e6, had = accesses;
+		(void)run(600, k < 2 ? NULL : rests_plan, k < 2);
+		sprintf(line, "%s, 6 ppm %s and back: %d of %d, %d accesses, sent within %.0f ppb, %.2f us", k < 2 ? "a ping a second" : "at rest", k % 2 ? "down" : "up", app.answers, app.pings, accesses - had, worst_ppb, worst_us);
+		check(app.ups == 1 && app.answers >= app.pings - 1 && app.answers >= 3 && accesses - had <= 4 && worst_ppb < 100 && worst_us < 0.39, line);
+	}
+	swing = 0, hot = 8000;
+	bool all = run(60, NULL, true) == LTE_UE_OK && app.ups == 1;
+	where = &any, kept = band_scans = 0, all &= run(60, NULL, true) == LTE_UE_OK && app.ups == 1 && band_scans == 1;
+	where = &tower, hot = band_scans = 0;
+	check(all && run(60, NULL, true) == LTE_UE_OK && app.ups == 1, "the crystal 8 ppm from what is stored: the cell is found, then in its band, too, and again when all is cold");
 	new_sim('2');
 	had = accesses;
 	check(run(30, NULL, false) == LTE_UE_ERR_NETWORK_REJECTED && accesses == had + 1 && bar.cause == 11 && run(30, NULL, false) == LTE_UE_ERR_NO_TOWER && accesses == had + 1, "a card the cell does not know: refused, and not tried again");

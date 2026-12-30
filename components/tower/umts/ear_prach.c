@@ -50,10 +50,9 @@ static WCDMA_HOT void piece(const int32_t *e, const int16_t *m, int32_t z[16][2]
 				}
 }
 
-WCDMA_HOT void ear_prach(const struct ear_code *c, const int32_t *e, int count, struct ear_hit *hit, int own, struct ear_hit *mine)
+WCDMA_HOT void ear_prach(const struct ear_code *c, const int32_t *e, int count, struct ear_hit *hit)
 {
 	*hit = (struct ear_hit){.sig = -1};
-	if (mine) *mine = *hit;
 	for (int h = 0; h < count; h++) {
 		int32_t z[EAR_SEGS][16][2];
 		float pw[16] = {0}, noise = 0, best = 0;
@@ -71,18 +70,15 @@ WCDMA_HOT void ear_prach(const struct ear_code *c, const int32_t *e, int count, 
 			if (best < 3.0f * noise) break;         /* given up after two pieces: no signature has three times the noise */
 		}
 		if (g < EAR_SEGS) continue;
-		for (struct ear_hit *t = hit; t; t = t == hit ? mine : NULL) {      /* the strongest of all; of the own signature */
-			if (t == mine) sig = own, best = pw[own];
-			if (best <= t->ratio * noise) continue;
+		if (best <= hit->ratio * noise) continue;
 
-			float xr = 0, xi = 0;           /* the turn from piece to piece is the carrier offset */
+		float xr = 0, xi = 0;           /* the turn from piece to piece is the carrier offset */
 
-			for (g = 1; g < EAR_SEGS; g++) {
-				const float ar = (float)z[g][sig][0], ai = (float)z[g][sig][1], br = (float)z[g - 1][sig][0], bi = (float)z[g - 1][sig][1];
+		for (g = 1; g < EAR_SEGS; g++) {
+			const float ar = (float)z[g][sig][0], ai = (float)z[g][sig][1], br = (float)z[g - 1][sig][0], bi = (float)z[g - 1][sig][1];
 
-				xr += ar * br + ai * bi, xi += ai * br - ar * bi;
-			}
-			*t = (struct ear_hit){sig, h, best / noise, atan2f(xi, xr) * (3.84e6f / EAR_SEG / 6.2831853f)};
+			xr += ar * br + ai * bi, xi += ai * br - ar * bi;
 		}
+		*hit = (struct ear_hit){sig, h, best / noise, atan2f(xi, xr) * (3.84e6f / EAR_SEG / 6.2831853f)};
 	}
 }

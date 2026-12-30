@@ -113,6 +113,11 @@ time doubles (up to 16 times). The time is `dead_link_s` in the config
 send again after the next "got IP". TCP connections are closed by lwIP when the address goes away: connect again
 after the next "got IP".
 
+## With the 3G phone
+
+The same calls and events: `CONFIG_LTE_RADIO_3G` in your `sdkconfig.defaults`, and `umts_ue` beside `lte_netif` in `REQUIRES`. Packets are up to 576 bytes, on a
+slow link: about 350 bytes a second down on our cell ([what else is different](getting-started.md#the-3g-cell-and-phone)).
+
 ## Limits
 
 | Topic | Limit |

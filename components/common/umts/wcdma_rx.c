@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* See wcdma_rx.h. Clause numbers are 3GPP TS 25.213's unless another document is named. */
 #include "wcdma_rx.h"
-#include "turns.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -14,7 +13,7 @@
 #define TAU 6.2831853f
 enum {
 	SEARCH_MIN = 3, SEARCH_SLOTS = 60,  /* slots summed before the first look, and before giving up */
-	FREQ_SLOTS = 12, FREQ_BINS = 11, FRAME_SLOTS = 60, REACQ_SLOTS = 4, LOST_FRAMES = 16,
+	FREQ_SLOTS = 12, FREQ_BINS = 11, FRAME_SLOTS = 60, REACQ_SLOTS = 4, REACQ_NEAR = 8 /* half-chips */, REACQ_LONGEST = 120, LOST_FRAMES = 16,
 };
 static const float SEARCH_RATIO = 7.0f;     /* slot peak over the mean of all 5120 */
 static const float GROUP_RATIO = 1.6f;      /* best of 64 groups x 15 shifts over the second */
@@ -23,6 +22,7 @@ static const float SEG_HZ = 240000.0f;      /* 16 chips */
 static const float SYM_HZ = 15000.0f;       /* 256 chips */
 static const float TIME_KP = 2.0f, TIME_KI = 0.02f;   /* timing loop: units, and units a slot, per unit of (late - early) / sum */
 static const float AFC_GAIN = 0.1f;
+static const float FAINT = 0.1f;            /* of the usual power */
 static const float FREQ_STEP = 3000.0f;       /* the scan after the slot search: FREQ_BINS of these around its figure */
 
 /* ---- time -------------------------------------------------------------------------------------------------------- */
@@ -65,7 +65,7 @@ static void grid_set(struct wcdma_rx *rx, int restart)
 /* The carrier offset is known better by df: with one crystal behind carrier and sample clock, so is the drift. */
 static void freq_adjust(struct wcdma_rx *rx, float df)
 {
-	if (rx->hold) return;               /* perhaps one of the cell's silences: the carrier stays as it is */
+	if (rx->faint) return;              /* nothing there: the carrier stays as it is */
 	rx->freq_hz += df;
 	if (rx->carrier_hz > 0) rx->rate -= (float)WCDMA_SLOT_UNITS * df / rx->carrier_hz;
 }
@@ -75,7 +75,7 @@ static void freq_adjust(struct wcdma_rx *rx, float df)
 static void search_begin(struct wcdma_rx *rx)
 {
 	rx->stage = WCDMA_SEARCH;
-	rx->turns = 0, rx->hold = 0;
+	rx->faint = 0, rx->sch = rx->level = 0;
 	rx->k = rx->slots = 0;
 	rx->freq_hz = rx->frac = 0;
 	rx->rate = rx->rate0;
@@ -262,31 +262,22 @@ static void sch_slot(struct wcdma_rx *rx)
 	int32_t half[16][2][2];
 	int best = 0;
 
-	const unsigned sfn = (unsigned)(rx->frame + rx->sfn0);
-	/* A cell silent by turns: no SCH in this slot, or perhaps none (a busy cell's second pair of silences: the slot is read, but nothing is
-	 * followed in it: carrier and timing stay as they are). */
-	const int dark = turns_at(rx->turns, sfn, 2560 * rx->slot) || turns_maybe(rx->turns, sfn, 2560 * rx->slot) || turns_maybe(rx->turns, sfn, 2560 * rx->slot + 2559);
-
-	rx->hold = (uint8_t)dark;
-
-	if (turns_silent(rx->turns, sfn, rx->slot) || (dark && rx->reacq)) {
-		rx->part = 1;                   /* nothing sent: nothing to follow or to read, and a look after a gap waits for the cell */
-		return;
-	}
 	turn_table(rx->freq_hz, turn);
-	if (rx->reacq) {                    /* after a gap: where is the P-SCH strongest? */
+	if (rx->reacq) {                    /* after a gap: where is the P-SCH strongest? Once its usual power is known, a short look near by does (all of it takes longer than a slot). */
+		const int slots = rx->sch > 0 ? REACQ_SLOTS / 2 : REACQ_SLOTS, near = rx->sch > 0 ? REACQ_NEAR : WCDMA_WIN;
 		float sum = 0;
 
-		rx->part = 1;
-		for (int o = 0; o <= 2 * WCDMA_WIN; o++) {
+		rx->part = 1, best = WCDMA_WIN;
+		for (int o = WCDMA_WIN - near; o <= WCDMA_WIN + near; o++) {
 			sch_sums(rx, o - WCDMA_WIN, half);
 			sch_corr(half, turn, p, NULL);
 			sum += rx->racc[o] += p[0] * p[0] + p[1] * p[1];
 			if (rx->racc[o] > rx->racc[best]) best = o;
 		}
 		if (--rx->reacq) return;
-		if (rx->racc[best] * (2 * WCDMA_WIN + 1) < 3 * sum) rx->searches++, search_begin(rx);   /* no peak: it is gone */
-		else rx->t_slot += 25 * (best - WCDMA_WIN), rx->regrid = 1;
+		if (rx->sch > 0 ? rx->racc[best] > 0.5f * (float)slots * rx->sch : rx->racc[best] * (2 * WCDMA_WIN + 1) >= 5 * sum) rx->t_slot += 25 * (best - WCDMA_WIN), rx->regrid = 1;
+		else if ((rx->looks += (uint8_t)slots) < REACQ_LONGEST) rx->reacq = slots;      /* no peak: a fade, perhaps */
+		else rx->searches++, search_begin(rx);
 		memset(rx->racc, 0, sizeof(rx->racc));
 		return;
 	}
@@ -294,10 +285,13 @@ static void sch_slot(struct wcdma_rx *rx)
 	sch_corr(half, turn, e, NULL);
 	sch_sums(rx, 1, half);
 	sch_corr(half, turn, l, NULL);
-	const float early = e[0] * e[0] + e[1] * e[1], late = l[0] * l[0] + l[1] * l[1];
+	const float early = e[0] * e[0] + e[1] * e[1], late = l[0] * l[0] + l[1] * l[1], both = early + late;
 
-	if (early + late > 0 && !dark) {    /* timing loop on the P-SCH half a chip early and late */
-		const float err = (late - early) / (late + early);
+	/* A slot with far less than the others: a fade, or a cell that is silent just now (one on a single board has to be, to listen). Nothing is followed in it. */
+	rx->faint = both < FAINT * rx->sch;
+	if (!rx->faint) rx->sch += (both - rx->sch) / 8;
+	if (both > 0 && !rx->faint) {       /* timing loop on the P-SCH half a chip early and late */
+		const float err = (late - early) / both;
 
 		rx->frac += TIME_KP * err;
 		rx->rate += TIME_KI * err;
@@ -342,58 +336,13 @@ static int bch_decode(const int8_t *f0, const int8_t *f1, uint8_t bits[270], uin
 	return any && wcdma_crc_good(bits, WCDMA_BCH_BITS, 16);     /* no block is all 0: sfn-Prime 0 carries the master block */
 }
 
-int wcdma_sccpch_tfci(const int8_t f[WCDMA_S_BITS])     /* the code word of 32 bits is sent 3.75 times */
-{
-	int sum[4] = {0, 0, 0, 0}, all = 0, best = 1;
-
-	for (int k = 0; k < 120; k++) {
-		const int v = f[80 * (k / 8) + k % 8];
-
-		all += v < 0 ? -v : v;
-		for (unsigned t = 1; t < 4; t++) sum[t] += wcdma_tfci_word(t) >> (k & 31) & 1U ? -v : v;
-	}
-	for (int t = 2; t < 4; t++) if (sum[t] > sum[best]) best = t;
-	return 2 * sum[best] > all ? best : 0;      /* noise alone gives about a tenth */
-}
-
-/* One block of n bits out of `sent` soft bits: the repetition of 4.2.7.5 (e_ini 1, e_plus 2 N, e_minus 2 more) added up, decoded, the CRC. */
-static int block_decode(const int8_t *soft, int sent, int n, uint8_t *out, uint8_t *trace)
-{
-	const int coded = 2 * (n + 24), more = sent - coded;
-	int8_t x[2 * 264];
-	uint8_t bits[264];
-
-	for (int m = 0, e = 1; m < coded; m++) {
-		int v = *soft++;
-
-		for (e -= 2 * more; e <= 0; e += 2 * coded) v += *soft++;
-		x[m] = (int8_t)(v > 127 ? 127 : v < -127 ? -127 : v);
-	}
-	wcdma_viterbi(x, (unsigned)n + 24, 2, 16, bits, trace);
-	memset(out, 0, (size_t)n / 8);
-	for (int i = 0; i < n; i++) out[i >> 3] |= (uint8_t)(bits[i] << (7 - (i & 7)));
-	return wcdma_crc_good(bits, (unsigned)n, 16);
-}
-
-int wcdma_sccpch_decode(const int8_t f[WCDMA_S_BITS], int tfci, uint8_t pch[30], uint8_t fach[21], uint8_t *trace)
-{
-	int8_t m[1080];
-	int good = 0;
-
-	for (int j = 0, i = 0; j < 30; j++)         /* second interleaver: 36 rows of 30, sent column by column */
-		for (int r = 0; r < 36; r++, i++) m[30 * r + wcdma_col30[j]] = f[80 * (i / 72) + 8 + i % 72];
-	if (tfci & 1) good |= block_decode(m, 636, 240, pch, trace);
-	if (tfci & 2) good |= 2 * block_decode(m + (tfci & 1 ? 636 : 0), 444, 168, fach, trace);
-	return good;
-}
-
 /* A frame's 270 P-CCPCH bits are in. The BCH block is two frames long and starts in an even frame (25.211 5.3.3.3,
  * 25.331 10.2.48): which frames are even, the CRC tells. */
 void wcdma_rx_bch(struct wcdma_rx *rx, const int8_t *f0, const int8_t *f1, int odd)
 {
 	uint8_t bits[270];
 
-	if (bch_decode(f0, f1, bits, rx->trace)) {
+	if (bch_decode(f0, f1, bits, rx->work)) {
 		rx->locked = 1;
 		rx->tti = (uint8_t)odd;
 		rx->miss = rx->fails = 0;
@@ -410,14 +359,16 @@ static void frame_done(struct wcdma_rx *rx)
 	if (rx->have_prev && (!rx->locked || ((rx->frame ^ rx->tti) & 1) == 0))
 		(rx->later ? rx->later : wcdma_rx_bch)(rx, rx->soft[!(rx->frame & 1)], rx->soft[rx->frame & 1], rx->frame & 1);
 	rx->have_prev = 1;
-	if (++rx->miss > LOST_FRAMES) rx->searches++, search_begin(rx);
+	/* A code that never gave a block was a wrong one; else the pilot says when the cell is gone, and a phone that sends much reads few blocks. */
+	if ((rx->miss += rx->dark == 0) > (rx->blocks_ok ? 8 * LOST_FRAMES : LOST_FRAMES)) rx->searches++, search_begin(rx);
 }
 
 /* End of a slot with the code (or the 8 candidates) at work: 10 pilot symbols and 9 P-CCPCH symbols from the 160 sums. */
 static void track_slot(struct wcdma_rx *rx)
 {
 	const float step = -TAU * rx->freq_hz / SEG_HZ, cs = cosf(step), sn = sinf(step);
-	float wr = cosf(rx->phase), wi = sinf(rx->phase), cp[10][2], cc[10][2], c64[40][2] = {{0}}, x[2] = {0, 0}, h[2] = {0, 0}, energy = 0;
+	float wr = cosf(rx->phase), wi = sinf(rx->phase), cp[10][2], cc[10][2], sy[40][2] = {{0}}, x[2] = {0, 0}, h[2] = {0, 0}, energy = 0;
+	const unsigned wide = rx->s_log2sf ? rx->s_log2sf - 4U : 4U, each = 16U >> wide;	/* the S-CCPCH: a symbol is 2^wide sums, a code of the tree's first sixteenth turns whole sums; symbols in 256 chips */
 
 	for (int k = 0; k < 10; k++) {
 		cp[k][0] = cp[k][1] = cc[k][0] = cc[k][1] = 0;
@@ -427,7 +378,8 @@ static void track_slot(struct wcdma_rx *rx)
 
 			cp[k][0] += r, cp[k][1] += i;
 			cc[k][0] += j < 8 ? r : -r, cc[k][1] += j < 8 ? i : -i;
-			c64[4 * k + j / 4][0] += j & 2 ? -r : r, c64[4 * k + j / 4][1] += j & 2 ? -i : i;   /* code 1 of 64: 32 chips +, 32 - */
+			const unsigned to = each * (unsigned)k + ((unsigned)j >> wide), minus = rx->s_signs >> (j & 15) & 1U;
+			sy[to][0] += minus ? -r : r, sy[to][1] += minus ? -i : i;
 			wr = w * cs - wi * sn;
 			wi = w * sn + wi * cs;
 		}
@@ -463,7 +415,7 @@ static void track_slot(struct wcdma_rx *rx)
 		scramble_gen(rx, 16 * (unsigned)rx->code, 0, WCDMA_FRAME);
 		freq_adjust(rx, atan2f(rx->cand_x[best][1], rx->cand_x[best][0]) * (SYM_HZ / TAU));
 		rx->stage = WCDMA_TRACK;
-		rx->fill = -1;
+		rx->fill = -1, rx->fill2 = 255;
 		rx->have_prev = rx->locked = 0;
 		rx->miss = rx->fails = 0;
 		return;
@@ -472,9 +424,16 @@ static void track_slot(struct wcdma_rx *rx)
 
 	/* The pilot is (1 + j) times the channel (25.211 5.3.3.1); the slot's mean is the estimate. P-CCPCH symbol times
 	 * its conjugate times (1 + j): bit 0 on I, bit 1 on Q, 0 = +1 (5.1.1.1). Scaled to +-32 at the pilot's level. */
-	const float scale = 320.0f / (h[0] * h[0] + h[1] * h[1] + 1e-9f);
+	const float power = h[0] * h[0] + h[1] * h[1], scale = 320.0f / ((power > FAINT * rx->level ? power : rx->level) + 1e-9f);     /* (a faint slot's bits count next to nothing) */
 
-	if (rx->slot == 0) rx->fill = 0;
+	if (!rx->faint) rx->level += (power - rx->level) / 8;
+
+	if (rx->slot == 0) rx->fill = rx->dark = 0;
+	rx->dark += rx->faint;
+	if (rx->faint ? ++rx->gone > 15 * LOST_FRAMES : (rx->gone = 0)) {
+		rx->searches++, search_begin(rx);
+		return;
+	}
 	if (rx->fill != rx->slot) rx->fill = -1;
 	else {
 		int8_t *soft = rx->soft[rx->frame & 1] + 18 * rx->slot;
@@ -486,17 +445,26 @@ static void track_slot(struct wcdma_rx *rx)
 			*soft++ = (int8_t)(bi > 127 ? 127 : bi < -127 ? -127 : lrintf(bi));
 			*soft++ = (int8_t)(bq > 127 ? 127 : bq < -127 ? -127 : lrintf(bq));
 		}
-		for (int k = 0; k < 40 && rx->sccpch; k++) {   /* the same for the S-CCPCH's 40 symbols of 64 chips */
-			const float tr = c64[k][0] * h[0] + c64[k][1] * h[1], ti = c64[k][1] * h[0] - c64[k][0] * h[1];
-			const float bi = 8 * scale * (tr - ti), bq = 8 * scale * (tr + ti);
-
-			rx->soft2[80 * rx->slot + 2 * k] = (int8_t)(bi > 127 ? 127 : bi < -127 ? -127 : lrintf(bi));
-			rx->soft2[80 * rx->slot + 2 * k + 1] = (int8_t)(bq > 127 ? 127 : bq < -127 ? -127 : lrintf(bq));
-		}
 		rx->fill++;
 	}
+	for (unsigned k = 0; k < 10 && rx->sccpch; k++) {	/* the same for the S-CCPCH, 256 chips after 256 chips, in its own frames */
+		const unsigned part = (10U * (unsigned)rx->slot + k + 150U - rx->s_offset) % 150U;
+
+		if (part == 0) rx->fill2 = 0;
+		if (rx->fill2 != part) {
+			rx->fill2 = 255;
+			continue;
+		}
+		for (unsigned n = 0; n < each; n++) {
+			const float *const c = sy[each * k + n], tr = c[0] * h[0] + c[1] * h[1], ti = c[1] * h[0] - c[0] * h[1];
+			const float bi = 2 * (float)each * scale * (tr - ti), bq = 2 * (float)each * scale * (tr + ti);
+
+			rx->soft2[2 * (each * part + n)] = (int8_t)(bi > 127 ? 127 : bi < -127 ? -127 : lrintf(bi));
+			rx->soft2[2 * (each * part + n) + 1] = (int8_t)(bq > 127 ? 127 : bq < -127 ? -127 : lrintf(bq));
+		}
+		if (++rx->fill2 == 150) rx->sccpch(rx, rx->soft2, rx->frame - (rx->s_offset != 0));
+	}
 	if (rx->slot < 14) return;
-	if (rx->fill == 15 && rx->sccpch) rx->sccpch(rx, rx->soft2);
 	if (rx->fill == 15) frame_done(rx);
 	else rx->have_prev = 0;
 }
@@ -564,16 +532,22 @@ static void skip(struct wcdma_rx *rx, int64_t samples)
 		const int64_t u = 12 * rx->n - rx->t_slot;
 
 		slot_advance(rx, (int)(u >= 0 ? u / WCDMA_SLOT_UNITS : -((WCDMA_SLOT_UNITS - 1 - u) / WCDMA_SLOT_UNITS)));
-		rx->reacq = REACQ_SLOTS;
+		rx->reacq = rx->sch > 0 ? REACQ_SLOTS / 2 : REACQ_SLOTS, rx->looks = 0, rx->gone = 0;
 		memset(rx->racc, 0, sizeof(rx->racc));
 		memset(rx->ssc, 0, sizeof(rx->ssc));
 		memset(rx->sum16, 0, sizeof(rx->sum16));
 		rx->nsl = -FREQ_SLOTS;
-		rx->fill = -1;
+		rx->fill = -1, rx->fill2 = 255;
 		rx->have_prev = 0;
 	}
 	grid_set(rx, 1);
 	rx->regrid = 0;
+}
+
+void wcdma_rx_sccpch(struct wcdma_rx *rx, unsigned log2sf, unsigned code, unsigned offset)
+{
+	rx->fill2 = 255, rx->s_log2sf = (uint8_t)log2sf, rx->s_offset = (uint8_t)offset, rx->s_signs = 0;
+	for (unsigned j = 0; j < 16; j++) rx->s_signs |= (uint16_t)(wcdma_ovsf(log2sf, code, 16 * j % (1U << log2sf)) << j);
 }
 
 void wcdma_rx_reset(struct wcdma_rx *rx)
@@ -662,6 +636,19 @@ static WCDMA_HOT void lean_slot(struct wcdma_lean *l, const uint32_t *p, int hav
 	lean_words(l, p, have);
 }
 
+/* 16 chips, piece i of the code's frame, times its conjugate and without the DC; returns the word after them. */
+static WCDMA_HOT inline const uint32_t *piece(const struct wcdma_rx *rx, unsigned i, const uint32_t *w, int *a, const int32_t dc[2], int32_t sum[2])
+{
+	const uint32_t zi = rx->zi[i >> 1] >> (i << 4 & 16), zq = rx->zq[i >> 1] >> (i << 4 & 16);
+	const int si = 16 - 2 * ones16(zi), sq = 16 - 2 * ones16(zq);      /* the code's own sum: what it makes of the DC */
+	int32_t u[2];
+
+	w = wcdma_lean16(w, zi, zi ^ zq, a, dc, u);
+	sum[0] = u[0] + u[1] - 4 * (dc[0] * si + dc[1] * sq);
+	sum[1] = u[1] - u[0] - 4 * (dc[1] * si - dc[0] * sq);
+	return w;
+}
+
 /* The work that begins before sample `stop` and lies whole in p[.. have). p: sample n. */
 static WCDMA_HOT void lean_run(struct wcdma_lean *l, const uint32_t *p, int have, int stop)
 {
@@ -675,14 +662,7 @@ static WCDMA_HOT void lean_run(struct wcdma_lean *l, const uint32_t *p, int have
 			continue;
 		}
 		if (s && s->slot >= 0) {
-			const unsigned i = (unsigned)s->slot * 2560U + 16U * (unsigned)l->g;
-			const uint32_t zi = l->rx->zi[i >> 5] >> (i & 16), zq = l->rx->zq[i >> 5] >> (i & 16);
-			const int si = 16 - 2 * ones16(zi), sq = 16 - 2 * ones16(zq);      /* the code's own sum: what it makes of the DC */
-			int32_t u[2];
-
-			l->e = (int32_t)(wcdma_lean16(p + l->e, zi, zi ^ zq, &a, s->dc, u) - p);
-			s->sum16[l->g][0] = u[0] + u[1] - 4 * (s->dc[0] * si + s->dc[1] * sq);
-			s->sum16[l->g][1] = u[1] - u[0] - 4 * (s->dc[1] * si - s->dc[0] * sq);
+			l->e = (int32_t)(piece(l->rx, (unsigned)s->slot * 160U + (unsigned)l->g, p + l->e, &a, s->dc, s->sum16[l->g]) - p);
 		} else {
 			for (a -= 32, l->e += 64; a < 0; a += 12) l->e++;
 		}
@@ -737,11 +717,11 @@ void wcdma_rx_slot(struct wcdma_rx *rx, struct wcdma_lean *l, const struct wcdma
 	/* The frame's count goes by the sample side's slots; a slot left out breaks the frame being collected. */
 	rx->frame += k / 15, rx->slot = k % 15, rx->seq = s->seq;
 	if (gap > 1) {
-		rx->fill = -1, rx->have_prev = 0;
+		rx->fill = -1, rx->fill2 = 255, rx->have_prev = 0;
 		if (rx->stage == WCDMA_FRAMES && rx->nsl > 0) rx->nsl += gap - 1;
 	}
 	if (fabsf(l->turn - s->turned) > 12) {      /* taken before a jump it was told of: not this slot */
-		rx->fill = -1, rx->have_prev = 0;
+		rx->fill = -1, rx->fill2 = 255, rx->have_prev = 0;
 		if (rx->stage == WCDMA_FRAMES && rx->nsl > 0) rx->nsl++;
 		return;
 	}
@@ -773,7 +753,7 @@ void wcdma_rx_slot(struct wcdma_rx *rx, struct wcdma_lean *l, const struct wcdma
 	if (rx->stage >= WCDMA_CODE && !rx->part && s->slot == rx->slot && s->codes == rx->codes) {
 		memcpy(rx->sum16, s->sum16, sizeof(rx->sum16));
 		track_slot(rx);
-	} else rx->fill = -1, rx->have_prev = 0;
+	} else rx->fill = -1, rx->fill2 = 255, rx->have_prev = 0;
 	rx->part = rx->regrid = 0;
 	if (rx->stage == WCDMA_SEARCH) {    /* lost: a stored capture must find the slot again */
 		l->slot0 = -1;
@@ -782,4 +762,70 @@ void wcdma_rx_slot(struct wcdma_rx *rx, struct wcdma_lean *l, const struct wcdma
 	l->turn += (float)(rx->t_slot - s->t_slot) + (rx->frac - s->frac);
 	l->rate = rx->rate;
 	l->slot0 = rx->stage >= WCDMA_CODE ? (rx->slot + 15 - (int)(s->seq % 15U)) % 15 : -1;
+}
+
+/* ---- the answer to a knock (25.211 5.3.3.7) ---------------------------------------------------------------------------- */
+
+/* Symbol k of the answer's slot (256 chips), from `words` + shift: against the pilot's code and the answer's. */
+static WCDMA_HOT void symbol(const struct wcdma_ai *ai, const uint32_t *words, int k, float pilot[2], float answer[2])
+{
+	const struct wcdma_rx *const rx = ai->rx;
+	const double u = ai->at + 256.0 * k * (50.0 + (double)rx->rate / WCDMA_SLOT);
+	const int e = (int)ceil(u / 12.0);
+	const float step = -TAU * rx->freq_hz / SEG_HZ, cs = cosf(step), sn = sinf(step), from = fmodf(16.0f * step * (float)k, TAU);
+	float wr = cosf(from), wi = sinf(from);
+	int a = 12 * e - (int)floor(u);
+
+	if (a > 11) a = 11;
+	words += e + ai->shift;
+	pilot[0] = pilot[1] = answer[0] = answer[1] = 0;
+	for (int j = 0; j < 16; j++) {
+		int32_t s[2];
+
+		words = piece(rx, (ai->chip / 16U + 2400U + (unsigned)(16 * k + j)) % 2400U, words, &a, ai->dc, s);
+		const float r = (float)s[0] * wr - (float)s[1] * wi, i = (float)s[0] * wi + (float)s[1] * wr, w = wr;
+
+		pilot[0] += r, pilot[1] += i;
+		if (ai->signs >> j & 1U) answer[0] -= r, answer[1] -= i;
+		else answer[0] += r, answer[1] += i;
+		wr = w * cs - wi * sn, wi = w * sn + wi * cs;
+	}
+}
+
+void wcdma_ai_start(struct wcdma_ai *ai, const struct wcdma_rx *rx, double at, unsigned chip, unsigned code, unsigned signature)
+{
+	*ai = (struct wcdma_ai){.rx = rx, .at = at, .chip = chip, .signature = (uint8_t)signature};
+	for (unsigned j = 0; j < 16; j++) ai->signs |= (uint16_t)(wcdma_ovsf(8, code, 16 * j) << j);
+}
+
+WCDMA_HOT void wcdma_ai_time(struct wcdma_ai *ai, const uint32_t *words)
+{
+	const int from = (int)(ai->at / 12.0) - 2100;
+	float top = 0, p[2], q[2];
+	int best = 0, si = 0, sq = 0;
+
+	for (int i = 0; i < 512; i++) si += esp_sdr_rx_i(words[from + 4 * i]), sq += esp_sdr_rx_q(words[from + 4 * i]);
+	ai->dc[0] = si / 512, ai->dc[1] = sq / 512;
+	for (ai->shift = -8; ai->shift <= 8; ai->shift += 2) {
+		symbol(ai, words, -1, p, q);
+		if (p[0] * p[0] + p[1] * p[1] > top) top = p[0] * p[0] + p[1] * p[1], best = ai->shift;
+	}
+	ai->shift = best;
+}
+
+WCDMA_HOT int wcdma_ai_read(struct wcdma_ai *ai, const uint32_t *words, float amplitude)
+{
+	float sum[2] = {0, 0}, power = 1e-9f, level = 0;
+
+	for (int k = 1; k < WCDMA_AI_SYMBOLS; k++) {        /* (symbol 0 has the SCH in it) */
+		float p[2], q[2];
+
+		symbol(ai, words, k, p, q);
+		sum[0] += p[0], sum[1] += p[1], power += p[0] * p[0] + p[1] * p[1];
+		level += (wcdma_parity(ai->signature & (unsigned)k) ? -1.0f : 1.0f) * (p[0] * q[0] + p[1] * q[1]);
+	}
+	ai->pilot = (sum[0] * sum[0] + sum[1] * sum[1]) / ((WCDMA_AI_SYMBOLS - 1) * power);
+	ai->level = level / (power * amplitude);
+	if (ai->pilot < 0.5f || power < FAINT * ai->rx->level / 100 * (WCDMA_AI_SYMBOLS - 1)) return 0;     /* the cell is not there */
+	return ai->level > 0.5f ? 1 : ai->level < -0.5f ? -1 : 0;
 }

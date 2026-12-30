@@ -16,7 +16,7 @@ enum {
 	DCH_TFS = 3, DCH_TFCS = 6,
 	DCH_K = 496,                          /* the longest block with its CRC and the convolutional code */
 	DCH_TTI = 516,                        /* coded bits of one channel in an interval of more than one frame */
-	DCH_FRAME = 1200,                     /* data bits of a radio frame up at most: spreading factor 32 */
+	DCH_FRAME = 1200, DCH_BITS = 38,      /* data bits of a radio frame up at most: spreading factor 32; words for them, a bit each */
 	DCH_WORDS = 1200, DCH_AIR = DCH_WORDS + DCH_WORDS / 8,
 	DCH_UP = 60, DCH_DOWN = 82, DCH_BLOCKS = 9,    /* bearer 5's blocks: bytes; of those down so many a frame */
 };
@@ -29,7 +29,7 @@ struct dch_trch {
 struct dch_cfg {
 	struct dch_trch t[DCH_TRCHS];
 	uint8_t tfc[DCH_TFCS][DCH_TRCHS];     /* each channel's format in combination j; j is the TFCI (packets down: j itself, blocks + 10 x signalling) */
-	uint8_t tfcs, sf, code;               /* combinations; spreading factor (up: the smallest), down: the code's number */
+	uint8_t tfcs, code; uint16_t sf;      /* combinations; down: the code's number; spreading factor (up: the smallest) */
 	uint8_t control;                      /* up: gain factor of the control part (data: 15) with the largest combination */
 	uint16_t first, data;                 /* down, a slot (25.211 Table 11): data bits before the power command, data bits in all, */
 	uint8_t tpc, tfci, pilot;             /* the others */
@@ -60,6 +60,8 @@ struct dch_rx {
 	uint8_t bits[DCH_K + 8], trace[32 * (DCH_K + 8)];
 };
 unsigned dch_ul_bits(const struct dch_cfg *c, unsigned j);      /* the data bits of a frame with combination j: 0, 150, 300, 600, 1200 */
+/* The other way: the data bits of frame cfn as they are sent, the first is the lowest bit of out[0]. x[i]: channel i's coded interval (wcdma_encode()). Their number. */
+unsigned dch_ul_code(const struct dch_cfg *c, unsigned cfn, unsigned j, const uint8_t *const x[DCH_TRCHS], uint32_t out[DCH_BITS]);
 /* The data bits of frame cfn as received (soft, positive: 0), sent with combination j: taken apart into the channels' intervals. */
 void dch_ul_frame(struct dch_rx *r, unsigned cfn, unsigned j, const int8_t *soft);
 /* After the last frame of channel i's interval: its block. -1: nothing was sent, or not all of it came; else: is the CRC right (no CRC: 1)? */

@@ -54,7 +54,7 @@ int nr_air_start(struct nr_air *l, uint64_t t_pss, int sfn, int half, float hz, 
 int nr_air_next(const struct nr_air *l, uint32_t us)
 {
 	const int64_t ahead = (int64_t)(sdr_cycles64() + sdr_us_to_cycles(us) - l->t0);
-	int n = (int)(ahead / cyc_ms);
+	int n = (int)((ahead - ahead * l->ppb / 1000000000) / cyc_ms);	/* never past it */
 	while ((int64_t)(nr_air_cycle(l, n) - l->t0) < ahead) n++;
 	return n;
 }
@@ -97,9 +97,9 @@ int nr_air_slot(struct nr_air *l, int n, uint16_t rnti, enum nr_kind kind, int8_
 		/* The frequency follows too: both ends warm up. Not next to an answer that has to go out: its banks are in use. */
 		if (!ack) {
 			const uint32_t mhz = (uint32_t)l->camp.rx.lo_khz / 1000U;
-			const bool exact = bits && (r->npilot > 1 || kind == NR_SI);	/* nearly exact. Else in small steps: the board drifts some 20 Hz a second. */
-			const float left = nr_radio_offset(r);
-			l->off += (exact ? 0.8f * left : fmaxf(-40, fminf(40, 0.3f * left))) / (1e6f * (float)mhz);
+			const bool exact = bits && (r->npilot > 1 || kind == NR_SI);	/* nearly exact. Else in small steps, 200 Hz a second: a board that warms up drifts 100. */
+			const float left = nr_radio_offset(r), most = fmaxf(40, 0.2f * (float)(n - l->tuned));
+			l->off += (exact ? 0.8f * left : fmaxf(-most, fminf(most, 0.5f * left))) / (1e6f * (float)mhz);
 			l->camp.rx.cfo_hz = l->off * 1e6f * (float)mhz - (float)esp_sdr_get_lo_residual_hz();
 			l->tuned = n;
 		}

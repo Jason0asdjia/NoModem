@@ -43,6 +43,7 @@ antenna and a PC are enough.
 | Text messages, back from idle | work with one Android phone, over a cable |
 | Our own S3 phone on our own cell | works over a cable with two build options of the cell ([how to](getting-started.md)): sign-in, name lookups, text messages both ways, also long ones and with special letters, back from idle when the cell calls |
 | Our own phone when a cell lets it go | open: it leaves without confirming the release (36.331 5.3.8.3). Our cell repeats it for about a second and cannot hear the phone come back meanwhile |
+| Phone and cell disagree about the end of the sign-in | open, seen in the simulation only: the phone's last sign-in message is lost, it counts itself connected, and the cell still waits. The app's watch for a silent link should end that |
 | Our own cell, more like an ordinary one | next: all pilots in the subframe it pages in, and grants in more than one subframe of a frame. Then the phone's code for our cell alone can go (`raster`, `rach_late`, the silent pilots in `esp_sdr_dl_track_cfo`) |
 | Phone: other makers' cells | 20 MHz: one lab base station. 10 MHz: open since the code changed; two antenna ports only |
 | Phone: real calls | not planned: they need a call server (IMS) |
@@ -75,11 +76,20 @@ antenna and a PC are enough.
 | Internet on one board, at a usable speed | open; about 0.6 kB/s up |
 | Internet: faster still | open; the phone's way up is the next limit, it needs a turbo decoder |
 | Cell on two boards without a PC between them | open; the PC carries the hearing board's lines |
-| Cell on one board: long runs | open; 2 minutes without a limit in sight on one board, on another the run ended at 95 C after 80 s |
-| Two commercial phones at once | open; one together with our own phone worked with an older test program |
+| Cell on one board: long runs | 22 minutes with our own phone, none of its 1,082 blocks lost; with an ordinary phone open |
+| Two commercial phones at once | open: not tried. The cell offers one signature and one place to knock, so of two that come at once it reads one, and the other repeats |
 | Calls with encryption, or beside mobile data | open; the cell refuses them |
-| Phone: sign in to a cell that is not ours | open; it knows our own cell's timetable only |
-| Phone: text messages, calls | open |
+| Phone: sign in, encryption, address, pings | works over a cable with our own cell on one board, which it treats as any other: online after 6 s |
+| Phone: sockets (names, UDP, TCP), text messages both ways, back after a lost link | works on the same cell; a small web page came at 0.35 kB/s. Texts of up to 330 letters, in parts. "There is room again" after a refused text: on a PC only |
+| Phone: 10 minutes on one link | done on the same cell: 121 of 121 pings answered, 22 minutes on one link |
+| Phone: sign in to a cell that is not ours | open: none was at hand. On a PC it signs in to a cell with quite other settings, and reads the channels of a third |
+| Phone: calls, fast internet | not by the standard with one radio: on a dedicated channel a phone sends and hears at the same time |
+| Phone: cells that put phones on a dedicated channel at once | open. In a simulation with a strict cell one radio is enough for the signalling: it sends 9 of the 15 slots of each frame and hears 5; 510 of 510 text messages in five runs of 10 minutes. It needs at least 3.5 dB more power up and 8 to 9 dB more down, cannot follow the cell's power commands as the standard asks, and is for a cable or a phone that stands still. Missing: the setup straight onto that channel, two boards for a cell of our own, and a real 3G cell as proof |
+| Phone: its crystal drifts with the chip's temperature | followed: 2 ppm in 22 minutes on the board, 10 ppm in 50 s on a PC |
+| Cell: its crystal drifts with the chip's temperature | open: it sends with the value stored on the board. A phone that is connected follows; one that searches may find it late, if it is several ppm off |
+| Phone: the repeated registration of a phone that rests for long (often about an hour) | open; the network may then forget it, and it signs in anew with its next packet |
+| Phone: a cell that says "CM service accept" to a text on an open connection, as real networks may | written by the standard, not tested: our cell never says it, it changes the keys instead |
+| Phone: UEA2 and UIA2, common channels under spreading factor 64, frequencies other than 2140 MHz | open |
 
 Reports help too: a [scan report](../.github/ISSUE_TEMPLATE/scan-report.yml) or a
 [board report](../.github/ISSUE_TEMPLATE/board-report.yml) tells which boards, antennas and bands work.

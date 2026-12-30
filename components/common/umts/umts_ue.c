@@ -67,7 +67,7 @@ static void ask(struct umts_ue *u)
 {
 	if (u->state != UMTS_UE_CONNECTED) return;
 	for (unsigned side = 0; side < 2; side++) if (u->want & 1U << side && !u->side[side].asked) (void)request(u, side);
-	if (u->want & (UMTS_WANT_TEXT | UMTS_WANT_ANSWER | UMTS_WANT_CALL) && !u->side[UMTS_CS].asked && !u->link.hold) {
+	if (u->want & (UMTS_WANT_TEXT | UMTS_WANT_ANSWER | UMTS_WANT_CALL) && (!u->side[UMTS_CS].asked || (u->side[UMTS_CS].secure && !(u->want & UMTS_WANT_ANSWER))) && !u->link.hold && !umts_link_busy(&u->link, UMTS_SRB_LOW)) {	/* (one more on an open side: after our last word about the one before) */
 		const bool called = u->want & UMTS_WANT_ANSWER;
 		u->want &= (uint8_t)~(called ? UMTS_WANT_ANSWER : UMTS_WANT_TEXT | UMTS_WANT_CALL);
 		(void)come(u, called);
@@ -125,13 +125,11 @@ static void session(struct umts_ue *u, const uint8_t *p, size_t n)
 static void text(struct umts_ue *u, unsigned side, const uint8_t *p, size_t n)
 {
 	struct nr_text t;
-	uint8_t cp[7];
-	nr_text_read(true, p, n, &t);
-	if (p[1] == 1) (void)nas(u, side, cp, nr_text_answer(false, NR_TEXT_CP_ACK, t.ti, 0, 0, cp));
-	if (t.kind == NR_TEXT_REPORT || t.kind == NR_TEXT_FAILED) u->text_state = t.kind;
-	if (t.kind != NR_TEXT_MESSAGE) return;
-	(void)nas(u, side, cp, nr_text_answer(false, NR_TEXT_REPORT, t.ti, t.ref, 0, cp));
-	if (u->text_in) u->text_in(u->context, t.number, t.text);
+	uint8_t out[2][8];
+	if (!u->inbox) return;
+	const int answers = nr_text_got(u->inbox, p, n, &t, out);
+	for (int i = 0; i < answers; i++) (void)nas(u, side, out[i] + 1, out[i][0]);
+	if (t.kind == NR_TEXT_FAILED || (t.kind == NR_TEXT_REPORT && t.ref == u->ref)) u->text_state = t.kind, u->passing = t.kind == NR_TEXT_FAILED && t.cause >= 38 && t.cause <= 47;
 }
 
 static void say(struct umts_ue *u, unsigned type, unsigned cause, const char *number)
@@ -169,6 +167,13 @@ static void call(struct umts_ue *u, const uint8_t *p, size_t n)
 	}
 }
 
+/* Our request on the circuits' side has a yes: the call, as transaction 0, or the text. */
+static void granted(struct umts_ue *u)
+{
+	if (u->dial[0] && !u->call) u->call = UMTS_CALL_SETUP, u->call_head = 0, say(u, strcmp(u->dial, "911") ? UMTS_CC_SETUP : UMTS_CC_EMERGENCY, 0, u->dial), u->dial[0] = 0;
+	else if (u->size) (void)nas(u, UMTS_CS, u->text, u->size), u->size = 0;
+}
+
 static void nas_in(struct umts_ue *u, unsigned side, const uint8_t *p, size_t n)
 {
 	struct umts_ue_side *s = &u->side[side];
@@ -195,6 +200,7 @@ static void nas_in(struct umts_ue *u, unsigned side, const uint8_t *p, size_t n)
 		(void)nas(u, side, out, (size_t)(at - out));
 	} else if (side == UMTS_CS ? type == UMTS_LU_REJECT : type == UMTS_ATTACH_REJECT || type == UMTS_SERVICE_REJECT) refused(u, side, n > 2 ? p[2] : 0);
 	else if (!s->secure) return;						/* never a yes without protection */
+	else if (side == UMTS_CS && type == UMTS_CM_ACCEPT) granted(u);
 	else if (type == (side == UMTS_CS ? UMTS_LU_ACCEPT : UMTS_ATTACH_ACCEPT)) {
 		const size_t at = side == UMTS_CS ? 7 : 11;
 		if (n < at) return;
@@ -209,8 +215,12 @@ static void nas_in(struct umts_ue *u, unsigned side, const uint8_t *p, size_t n)
 
 /* Downlink RRC */
 
+/* Our text was out and has no report: it will not come. */
+static void cut(struct umts_ue *u) { if (u->text_state == NR_TEXT_MESSAGE && !u->size) u->text_state = NR_TEXT_FAILED, u->passing = true; }
+
 static void idle(struct umts_ue *u)
 {
+	cut(u);
 	u->state = UMTS_UE_IDLE, u->online = u->speech = false, u->call = UMTS_CALL_NONE;
 	for (int i = 0; i < 2; i++) u->side[i].asked = u->side[i].secure = u->side[i].proven = false, wipe(u->side[i].ik, 16), wipe(u->side[i].ck, 16);
 	umts_link_reset(&u->link, false);
@@ -241,9 +251,7 @@ static void security_command(struct umts_ue *u, struct umts_rrc *r, uint8_t *sdu
 	wipe(s->ik, 16), wipe(s->ck, 16);
 	(void)send(u, UMTS_SRB_CMD, &out);
 	u->link.hold = true;
-	if (r->domain == UMTS_CS && u->dial[0] && !u->call)	/* the command says yes to our request: the call, as transaction 0 */
-		u->call = UMTS_CALL_SETUP, u->call_head = 0, say(u, strcmp(u->dial, "911") ? UMTS_CC_SETUP : UMTS_CC_EMERGENCY, 0, u->dial), u->dial[0] = 0;
-	else if (r->domain == UMTS_CS && u->size) (void)nas(u, UMTS_CS, u->text, u->size), u->size = 0;	/* ... our text */
+	if (r->domain == UMTS_CS) granted(u);			/* the command says yes to our request */
 }
 
 static void common_in(struct umts_ue *u, struct umts_rrc *r)
@@ -251,6 +259,7 @@ static void common_in(struct umts_ue *u, struct umts_rrc *r)
 	const bool ours = u->state == UMTS_UE_ASKING && r->who.bits == u->who.bits && !memcmp(r->who.raw, u->who.raw, sizeof(u->who.raw));
 	if (r->kind == UMTS_RELEASE_CCCH && u->state >= UMTS_UE_CONNECTED && r->urnti == u->link.urnti) idle(u);
 	if (r->kind == UMTS_REJECT && ours) u->state = UMTS_UE_IDLE, u->failures++;
+	if (r->kind == UMTS_SETUP && ours) u->dedicated = r->state == UMTS_CELL_DCH;
 	if (r->kind != UMTS_SETUP || !ours || r->state != UMTS_CELL_FACH || !r->crnti) return;
 	idle(u);
 	u->link.urnti = r->urnti, u->link.crnti = r->crnti;
@@ -290,7 +299,10 @@ static void deliver(void *context, unsigned rb, uint8_t *sdu, size_t size)
 		(void)send(u, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_MOBILITY_CONFIRM, .transaction = r.transaction});
 		break;
 	case UMTS_PAGING2: if (r.domain == UMTS_CS) u->want |= UMTS_WANT_ANSWER; break;
-	case UMTS_SIDE_RELEASE: u->side[r.domain].asked = u->side[r.domain].secure = false; break;
+	case UMTS_SIDE_RELEASE:
+		u->side[r.domain].asked = u->side[r.domain].secure = false;
+		if (r.domain == UMTS_CS) cut(u);
+		break;
 	case UMTS_RELEASE:
 		if (u->state == UMTS_UE_LEAVING) break;
 		u->state = UMTS_UE_LEAVING, u->link.hold = false;
@@ -377,13 +389,15 @@ void umts_ue_lost(struct umts_ue *u, uint32_t now)
 	if (u->state == UMTS_UE_CONNECTED) u->state = UMTS_UE_UPDATING, u->tries = 0, u->at = now;
 }
 
-int umts_ue_send_text(struct umts_ue *u, const char *number, const char *text, uint32_t now)
+int umts_ue_send_text(struct umts_ue *u, const char *number, const char *text, unsigned part, uint32_t now)
 {
+	const uint8_t ref = (uint8_t)(u->ref + !u->passing);
 	if (!u->side[UMTS_CS].registered) return -ENOTCONN;
 	if (u->size) return -EBUSY;
-	u->size = (uint8_t)nr_text_write(false, 0, ++u->ref, "0", number, text, u->text, sizeof(u->text));
-	if (!u->size) return -EINVAL;
-	u->text_state = NR_TEXT_MESSAGE;
+	u->size = (uint8_t)(number ? nr_text_part(false, 0, ref, u->sim->center[0] ? u->sim->center : "0", number, text, part, u->text, sizeof(u->text)) : nr_text_room(0, ref, u->text));
+	if (!u->size) return -ENOENT;
+	if (u->passing && number) nr_text_again(u->text);
+	u->ref = ref, u->text_state = NR_TEXT_MESSAGE, u->passing = false;
 	return umts_ue_start(u, UMTS_WANT_TEXT, now);
 }
 
@@ -403,8 +417,8 @@ void umts_ue_hangup(struct umts_ue *u)
 
 bool umts_ue_paged(struct umts_ue *u, const uint8_t block[30], uint32_t now)
 {
-	if (u->state != UMTS_UE_IDLE || !u->side[UMTS_CS].registered || !umts_paged(block, UMTS_CS, u->side[UMTS_CS].tmsi)) return false;
-	return umts_ue_start(u, UMTS_WANT_ANSWER, now) == 0;
+	const int side = u->state == UMTS_UE_IDLE ? umts_paged(block, (const uint8_t *const[]){u->side[0].registered ? u->side[0].tmsi : NULL, u->side[1].registered ? u->side[1].tmsi : NULL}) : -1;
+	return side >= 0 && umts_ue_start(u, side == UMTS_CS ? UMTS_WANT_ANSWER : UMTS_WANT_DATA, now) == 0;
 }
 
 void umts_ue_leave(struct umts_ue *u)
@@ -424,7 +438,7 @@ void umts_ue_cell(struct umts_ue *u, int mcc, int mnc, int mnc_digits, unsigned 
 
 void umts_ue_init(struct umts_ue *u, const struct s3_softsim_profile *sim, struct s3_softsim_sequence *sequence)
 {
-	*u = (struct umts_ue){.uia = u->uia, .uea = u->uea, .ip_in = u->ip_in, .text_in = u->text_in, .context = u->context, .dch = u->dch, .apn = u->apn, .sim = sim, .sequence = sequence};
+	*u = (struct umts_ue){.uia = u->uia, .uea = u->uea, .ip_in = u->ip_in, .inbox = u->inbox, .context = u->context, .dch = u->dch, .apn = u->apn, .sim = sim, .sequence = sequence};
 	u->link.uia = u->uia, u->link.uea = u->uea, u->link.deliver = deliver, u->link.context = u, u->link.tx = u->store, u->link.id = 1;
 	umts_link_reset(&u->link, false);
 }

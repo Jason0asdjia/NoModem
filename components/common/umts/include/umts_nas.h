@@ -10,7 +10,7 @@
 enum { UMTS_MM = 5, UMTS_RR = 6, UMTS_GMM = 8, UMTS_SMS = 9 /* 24.011: sms.h */, UMTS_SM = 10 };
 enum { UMTS_PAGE_RESPONSE = 0x27 };	/* the one message of RR */
 enum {						/* MM */
-	UMTS_IMSI_DETACH = 1, UMTS_LU_ACCEPT, UMTS_LU_REJECT = 4, UMTS_LU_REQUEST = 8, UMTS_TMSI_COMPLETE = 0x1b, UMTS_CM_REJECT = 0x22, UMTS_CM_REQUEST = 0x24,
+	UMTS_IMSI_DETACH = 1, UMTS_LU_ACCEPT, UMTS_LU_REJECT = 4, UMTS_LU_REQUEST = 8, UMTS_TMSI_COMPLETE = 0x1b, UMTS_CM_ACCEPT = 0x21, UMTS_CM_REJECT, UMTS_CM_REQUEST = 0x24,
 };
 enum {						/* GMM */
 	UMTS_ATTACH_REQUEST = 1, UMTS_ATTACH_ACCEPT, UMTS_ATTACH_COMPLETE, UMTS_ATTACH_REJECT, UMTS_DETACH_REQUEST, UMTS_DETACH_ACCEPT, UMTS_AREA_REQUEST = 8, UMTS_AREA_REJECT = 11,
@@ -32,7 +32,7 @@ size_t umts_mobile_tmsi(const uint8_t tmsi[4], uint8_t *out);
 
 /* PAGING TYPE 1 for one phone, by its temporary number, as a block of the PCH; and is it for this one? */
 void umts_page(unsigned side, const uint8_t tmsi[4], uint8_t block[30]);
-bool umts_paged(const uint8_t block[30], unsigned side, const uint8_t tmsi[4]);
+int umts_paged(const uint8_t block[30], const uint8_t *const tmsi[2]);	/* the side that calls one of these (NULL: not signed in there), or -1 */
 
 /* Authentication: writers return the size; readers false for a broken message. */
 size_t umts_challenge(unsigned side, uint8_t ksi, const uint8_t rand[16], const uint8_t autn[16], uint8_t out[40]);

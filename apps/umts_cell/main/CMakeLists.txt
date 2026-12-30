@@ -16,6 +16,6 @@ else()
 endif()
 # The cell (components/tower/umts: no component of its own, its name is the shared layers').
 idf_component_register(SRCS ${srcs} INCLUDE_DIRS "."
-                       REQUIRES umts core lte_sec esp_sdr sdr_os board_xtal esp_timer heap esp_driver_tsens esp_phy)
+                       REQUIRES umts core lte_sec esp_sdr sdr_os board_xtal esp_timer heap esp_phy)
 target_include_directories(${COMPONENT_LIB} PRIVATE ${cell} ${repo}/components/common/lte_phy)
 target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -fno-strict-aliasing -Werror=frame-larger-than=2048)

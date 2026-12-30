@@ -67,7 +67,8 @@ stays silent in between, all on one radio.
 The 3G cell (`apps/umts_cell`) and phone (`apps/umts_phone`) share `components/common/umts`: codes, coding, messages, keys and the small core
 network. 3G has no time slots of its own: all phones and the cell send at the same time and are told apart by codes. One S3 radio cannot
 do both at once, so a cell on one board falls silent for some frames, tells phones beforehand where they may knock, and hears them
-then. With a second board that only listens, the first one never has to stop: that is what a phone call needs.
+then. The phone has one radio too: it hears its cell all the time while connected, and turns away for the 27 ms of a random access: a knock, the cell's answer, the message.
+With a second board that only listens, the first one never has to stop: that is what a phone call needs.
 
 ## Where to look in the code
 

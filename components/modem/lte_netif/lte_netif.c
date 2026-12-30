@@ -138,7 +138,11 @@ static bool duplicate(const uint8_t *ip, size_t len, uint32_t *hash)
 
 /* Our SYN's MSS (MTU - 40 = 40 B) raised to dl_mss: the MTU limits only our uplink, so the peer sends a few
  * large segments instead of 48-byte ones. TCP checksum updated in place (RFC 1624). */
+#ifdef CONFIG_LTE_RADIO_3G
+enum { dl_mss = CONFIG_LTE_NETIF_MTU - 40 };	/* it puts packets of up to 1,280 bytes together, slowly */
+#else
 enum { dl_mss = 1400 };
+#endif
 static void syn_mss(uint8_t *ip, size_t len)
 {
 	const size_t ihl = (size_t)(ip[0] & 15U) * 4U;

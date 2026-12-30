@@ -12,7 +12,7 @@ static inline unsigned umts_block_size(const uint8_t *block) { return block[UMTS
 enum { UMTS_MAC_HEAD = 3, UMTS_PDU = UMTS_BIG - UMTS_MAC_HEAD /* the longest RLC block */ };
 enum { UMTS_RBS = 6, UMTS_SRBS = 5 };
 #ifndef UMTS_PDUS
-#define UMTS_PDUS 64			/* RLC blocks (16 bytes of a message) in store for what goes out, for all bearers together, and for all of a cell's phones */
+#define UMTS_PDUS 96			/* RLC blocks (16 bytes of a message) in store for what goes out, for all bearers together, and for all of a cell's phones */
 #endif
 #ifndef UMTS_RX_PDUS
 #define UMTS_RX_PDUS UMTS_PDUS		/* ... for what comes in, from each phone */

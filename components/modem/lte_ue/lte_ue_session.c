@@ -770,7 +770,11 @@ static SDR_NOINLINE bool rach_dl_listen(struct lte_ue *ue, struct rach_setup_upl
 			setup->msg4_cycle += step;
 		}
 		unsigned sf = (setup->msg4_subframe + delta) % 10U;
-		if (locked && ue->raster.left) rach_track_cfo(ue, &burst, start, sf);
+		/* The crystal moves with the chip's temperature, by up to 100 Hz a second. (5 ms of work: not at each look.) */
+		if (locked && (uint16_t)(delta - session.tracked_at) >= 200U && !(setup->options->common.mbsfn >> sf & 1U)) {
+			session.tracked_at = (uint16_t)delta;
+			rach_track_cfo(ue, &burst, start, sf);
+		}
 		struct esp_sdr_dl_assignment info;
 		if (on) {
 			session.copy_at = (uint16_t)delta;

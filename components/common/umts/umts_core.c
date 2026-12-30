@@ -274,16 +274,18 @@ static uint8_t waiting(const struct umts_core *c, unsigned who) { return c->net-
 
 static void text(struct umts_core *c, unsigned side, const uint8_t *p, size_t n)
 {
-	const struct umts_side *const s = &c->side[side];
+	struct umts_side *const s = &c->side[side];
 	const bool ours = c->texting;
 	uint8_t out[2][8];
 	int to;
-	if (!s->secure) return;
+	if (!s->secure && !ours) return;		/* (the report of ours may come while a new request is checked) */
 	const int answers = nr_post_up(&c->net->post, s->who, &c->texting, p, n, out, &to);
 	for (int i = 0; i < answers; i++) (void)nas(c, side, out[i] + 1, out[i][0]);
 	if (to >= 0) c->subs[to].pages = 0;
+	if (answers == 2) c->subs[s->who].pages = 0;	/* a text, or room for one again */
+	s->served |= !answers && !(p[0] & 0x80);
 	/* The last word: the report of ours, or the acknowledgement that ends the phone's own (ours may still wait) */
-	if (side == UMTS_CS && s->request != UMTS_LU_REQUEST && (ours ? !c->texting : answers == 0 && !(waiting(c, s->who) && s->request == UMTS_PAGE_RESPONSE))) side_done(c, side);
+	if (side == UMTS_CS && s->request != UMTS_LU_REQUEST && (s->served || s->request != UMTS_CM_REQUEST) && (ours && answers < 2 ? !c->texting : answers == 0 && !(waiting(c, s->who) && s->request == UMTS_PAGE_RESPONSE))) side_done(c, side);
 }
 
 /* What waits for the phone of this connection: out, or it is asked to come to the circuits' side. */

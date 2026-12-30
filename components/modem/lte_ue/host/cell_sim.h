@@ -55,6 +55,7 @@ static struct config {
 	bool texts;		/* text messages both ways, then done */
 	unsigned quiet;		/* mhz20: the cell releases a connection this long (ms) after its last user data */
 	unsigned drop;		/* mhz20: this long (ms) after the first link's start the connection is gone, without a word */
+	unsigned warm;		/* the crystal goes this far (ppb) and back, at most 1 ppm in 20 s, as the chip warms and cools */
 	unsigned stuck;		/* mhz20: a third of the connections lose their bearer at the cell this long (ms) after their start: its data goes nowhere */
 } cfg;
 
@@ -120,8 +121,14 @@ static size_t server_next(uint8_t *ip)
 
 /* ---- time ---- */
 static double now = 50e6, origin, t_start;
-static double sf_start(long n) { return origin + n * (double)MS * (1.0 + cfg.ppb * 1e-9); }
-static long sf_at(double t) { return lround((t - origin) / ((double)MS * (1.0 + cfg.ppb * 1e-9))); }
+static double corr_now(void);
+/* The crystal's error at the time ms, and what it has added up to since the start. */
+static double warm_turn(double ms) { return cfg.warm ? ms * 1000 / (10e3 * cfg.warm) : 0; }	/* rad */
+static double ppb_at(double t) { return cfg.ppb + cfg.warm / 2.0 * (1 - cos(warm_turn((t - origin) / MS))); }
+static double warmed(double ms) { return cfg.warm ? cfg.warm / 2.0 * 1e-9 * MS * (ms - sin(warm_turn(ms)) * 10.0 * cfg.warm) : 0; }
+static double sf_start(long n) { return origin + n * (double)MS * (1.0 + cfg.ppb * 1e-9) + warmed((double)n); }
+static long sf_at(double t) { return lround((t - warmed((t - origin) / MS) - origin) / ((double)MS * (1.0 + cfg.ppb * 1e-9))); }
+static double true_cfo(double mhz_) { return (ppb_at(now) - corr_now()) * -1e-3 * mhz_; }
 static void spend(double us) { now += us * 240.0; }
 static void cpu(double us) { spend(us * cfg.cost * (0.9 + 0.2 * drand48())); }
 uint64_t sdr_cycles64(void) { now += 30; return (uint64_t)now; }
@@ -225,7 +232,9 @@ static bool texts_go(void)
 {
 	static bool begun;
 	begun |= !(cfg.release || cfg.quiet) || (link_.state == TOWER_ATTACH_RELEASED && !lte_ue_get()->busy);
-	if (!begun) return false;
+	static double from;
+	if (begun && !from) from = now;
+	if (!begun || (cfg.warm && now - from < 150e3 * MS)) return false;	/* after a long rest */
 	if (sms.asked < texts_wanted && !box.size) sms.asked += tower_text(&net, "99910001", letters(sms.asked)) == 0;
 	if (sms.out < texts_wanted && !sms.busy) sms.busy = lte_ue_send_text("15550100", letters(sms.out)) == LTE_UE_OK;
 	if (sms.out < texts_wanted || sms.in != texts_wanted || sms.console != texts_wanted) return false;
@@ -333,6 +342,7 @@ static float cfo;
 int esp_sdr_set_freq(uint32_t f) { mhz = f; spend(60); return 0; }
 uint32_t esp_sdr_get_freq(void) { return mhz; }
 static int32_t corr;
+static double corr_now(void) { return corr; }
 int esp_sdr_set_freq_corr_ppb(int32_t ppb) { corr = ppb; return 0; }
 int32_t esp_sdr_get_freq_corr_ppb(void) { return corr; }
 int32_t esp_sdr_lo_residual_at_hz(uint32_t f) { (void)f; return 0; }
@@ -410,7 +420,7 @@ static const struct air *see(const uint32_t *w, int count, int start, int subfra
 	const long n = sf_at(caps[w[0] & 255U].t0 + LAT + start * 15.625);
 	if (n < 0 || n % 10 != subframe || n > c.done) return NULL;
 	const double s = at_sample(w, n), e = start - s;
-	if (e < -60 || e > 12 || s < -40 || mhz != (uint32_t)cell_dl_mhz) return NULL;
+	if (e < -60 || e > 12 || s < -40 || mhz != (uint32_t)cell_dl_mhz || (cfg.warm && fabs(true_cfo(cell_dl_mhz) - cfo) > 350)) return NULL;	/* a block is read up to 200 Hz off, at 400 no more */
 	const double need = whole ? cfg.tower ? 12500 : 6000 : 2300;	/* the tower's blocks use all of the subframe */
 	return s + need <= count * 0.96 ? &air[n % NAIR] : NULL;
 }
@@ -428,7 +438,7 @@ int esp_sdr_dl_sync(const uint32_t *w, int n, int *start, int *sf, float *coh, i
 	/* The CFO needs symbols 0 to 11 in the capture (the real sync on the tower's frame: up to 850 Hz off when cut, 2900
 	 * on subframe 9's two symbols). */
 	const double cut = *start < -5000 || *start > 7500 ? 850 : 0, wrong = cfg.tower && *sf == 9 ? 2900 : cut;
-	cfo = (float)((cfg.ppb - corr) * -1e-3 * cell_dl_mhz + 40 * (drand48() - 0.5) + wrong * (2 * drand48() - 1));
+	cfo = (float)(true_cfo(cell_dl_mhz) + 40 * (drand48() - 0.5) + wrong * (2 * drand48() - 1));
 	return 0;
 }
 void esp_sdr_dl_set_cfo(float hz) { cfo = hz; }
@@ -438,7 +448,7 @@ int esp_sdr_dl_track_cfo(const uint32_t *w, int n, int start, int sf, float *coh
 	(void)w; (void)n; (void)start; (void)sf;
 	cpu(5000);
 	*coh = 0.95f;
-	cfo = (float)((cfg.ppb - corr) * -1e-3 * cell_dl_mhz + 40 * (drand48() - 0.5));
+	cfo = (float)(true_cfo(cell_dl_mhz) + 40 * (drand48() - 0.5));
 	return 0;
 }
 /* The cell's number, which the phone must find: every encoder and the sync need the right one. */
@@ -526,7 +536,7 @@ static int fire(uint32_t target, uint32_t f)
 	const double off = us + (cfg.tower ? 0 : st.kind == b_prach ? 0 : 5 * 125 / 240.0);
 	/* The uplink carrier, against the downlink's scaled by the duplex; the preamble's LO is 3 MHz (mhz20: 7) lower, its
 	 * shift 180 kHz a PRB from PRB 7 of 50. */
-	const double want = (cfg.ppb - corr) * -1e-3 * cell_ul_mhz;
+	const double want = true_cfo(cell_ul_mhz);
 	const int prach_lo = sync_words ? cell_ul_mhz - 7 : cell_prach_lo_mhz, rb = sync_words ? 7 + 25 : 7;
 	const double hz = st.hz - want - (st.kind == b_prach ? (cell_ul_mhz - prach_lo) * 1e6 + (4 + (moved ? 4 : 0) - rb) * 180e3 : 0);
 	res->ul++;
@@ -541,7 +551,7 @@ static int fire(uint32_t target, uint32_t f)
 	else if (f == (uint32_t)(st.kind == b_prach ? prach_lo : cell_ul_mhz) &&
 		 (st.kind < b_msg3 || st.kind > b_pusch || (long)st.a.slot / 2 == n % 10)) {
 		burst.n = n;
-		burst.kind = st.kind;
+		burst.kind = cfg.warm && fabs(hz) > 500 ? b_none : st.kind;
 		burst.a = st.a;
 		burst.size = st.size;
 		burst.rb = (int)st.a.rb_start + 25 + st.shift;

@@ -160,6 +160,7 @@ int lte20_rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uint
 
 /* ---- Frequency ------------------------------------------------------------------------------ */
 
+extern float l20_cfo_hz; /* the downlink CFO (Hz) taken out per symbol; set by lte20_rx_capture() */
 /* The LO's rest (esp_sdr_get_lo_residual_hz) after tuning to the downlink, the uplink carrier and the PRACH LO.
  * Read once per attempt, after the three tunes that also teach the fast lock. */
 struct lte20_lo_rest {

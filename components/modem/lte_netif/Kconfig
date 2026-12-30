@@ -11,7 +11,9 @@ menu "LTE network interface"
 
     config LTE_NETIF_TX_GAIN
         int "Board: transmit gain step"
+        range 0 3 if LTE_RADIO_3G
         range 0 17
+        default 2 if LTE_RADIO_3G
         default 17
         help
             The transmit gain while a sign-in or a link runs: steps 0 to 17, about 1.9 dB per step at the
@@ -21,7 +23,7 @@ menu "LTE network interface"
     config LTE_NETIF_MTU
         int "Largest packet up (bytes)"
         range 80 1500
-        default 576 if LTE_RADIO_5G
+        default 576 if LTE_RADIO_5G || LTE_RADIO_3G
         default 80
         help
             4G: two under way must fit the record of what may go again (40 pieces, 8 bit offsets): 80.
@@ -29,6 +31,7 @@ menu "LTE network interface"
     config LTE_NETIF_STACK
         int "The radio task's stack (bytes)"
         default 20480 if LTE_RADIO_5G
+        default 8192 if LTE_RADIO_3G
         default 16384
 
     config LTE_NETIF_RETRY_FAST

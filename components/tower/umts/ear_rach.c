@@ -52,7 +52,7 @@ void ear_rec_front(const struct ear_rec *r, double at, double step, int n, int32
  * Both codes are the signature's 16 chips again and again, the control code with a sign for each 16. The chip's bytes are added
  * packed (I x 65536 + Q) with the sign of c1 and the 16 chips; a0 are those with w = 0, a1 with w = 1: the code's conjugate is c1 (1 - j) or
  * c1 (1 + j), taken once for each 16 chips. */
-static inline __attribute__((always_inline)) void slot(const struct ear_code *c, const struct ear_rec *r, double at, double step, int sig, int s, struct ear_sym *m, struct ear_desk *desk, const unsigned thin)
+WCDMA_HOT void ear_rach_slot(const struct ear_code *c, const struct ear_rec *r, double at, double step, int sig, int s, struct ear_sym *m, struct ear_desk *desk)
 {
 	const int32_t stepq = (int32_t)(step * 65536.0), over = stepq - 65536;
 	const int32_t *const pk256 = desk->pk;
@@ -74,8 +74,7 @@ static inline __attribute__((always_inline)) void slot(const struct ear_code *c,
 		for (unsigned j = 0; j < sizeof(desk->tmp); j++) desk->tmp[j] = (uint8_t)it_next(&i);
 		b = desk->tmp;
 	}
-	if (thin) for (unsigned v = 0; v < 256; v++) desk->pk[v] = pk(v);
-	else {          /* A steady part in the slot (the ear's own offset, a carrier's leak near ours) is noise to every symbol: the mean of
+	{               /* A steady part in the slot (the ear's own offset, a carrier's leak near ours) is noise to every symbol: the mean of
 	                 * every 8th byte comes out of the bytes' values. (Not for a strong message: that has the level to spare.) */
 		int32_t mi = 0, mq = 0, *to = desk->pk;
 
@@ -87,29 +86,22 @@ static inline __attribute__((always_inline)) void slot(const struct ear_code *c,
 		int32_t ci = 0, cq = 0, di = 0, dq = 0;
 
 		for (unsigned blk = 0; blk < 16; blk++, n += 16) {
-			if (blk & thin) {       /* 16 chips left out: the bytes whose middle lies before their end */
-				d += 16 * stepq;
-				const int32_t bytes = (d + 65535) >> 16;
+			/* The chips' sums with the sign of c1 and the 16 chips, and with that of w too: a0 + a1 and a0 - a1. (v ^ -1 is -v - 1: half a
+			 * step beside -v; 16 chips make 8, the rest is a steady part of half a step, nothing beside the noise's 18.) */
+			uint32_t neg = (c->p.c1[n >> 5] >> (n & 16U) ^ m->inner) & 0xffffU, both = neg ^ c->p.w[n >> 5] >> (n & 16U);
+			int32_t a = 8, w = 8;
 
-				b += bytes, d -= bytes * 65536;
-			} else {
-				/* The chips' sums with the sign of c1 and the 16 chips, and with that of w too: a0 + a1 and a0 - a1. (v ^ -1 is -v - 1: half a
-				 * step beside -v; 16 chips make 8, the rest is a steady part of half a step, nothing beside the noise's 18.) */
-				uint32_t neg = (c->p.c1[n >> 5] >> (n & 16U) ^ m->inner) & 0xffffU, both = neg ^ c->p.w[n >> 5] >> (n & 16U);
-				int32_t a = 8, w = 8;
+			for (unsigned ch = 0; ch < 16; ch++, neg >>= 1, both >>= 1) {
+				int32_t v = pk256[*b++];
 
-				for (unsigned ch = 0; ch < 16; ch++, neg >>= 1, both >>= 1) {
-					int32_t v = pk256[*b++];
-
-					d += over;
-					if (__builtin_expect(d > 0, 0)) v += pk256[*b++], d -= 65536;        /* the bytes whose middle lies in this chip: one or two */
-					a += v ^ -(int32_t)(neg & 1U), w += v ^ -(int32_t)(both & 1U);
-				}
-				const int32_t aq = (int16_t)a, ai = (a - aq) >> 16, wq = (int16_t)w, wi = (w - wq) >> 16;
-				const int32_t ri = ai + wq, rq = aq - wi;       /* (1 - j) a0 + (1 + j) a1 */
-
-				di += ri, dq += rq, ci += m->outer[blk] * ri, cq += m->outer[blk] * rq;
+				d += over;
+				if (__builtin_expect(d > 0, 0)) v += pk256[*b++], d -= 65536;        /* the bytes whose middle lies in this chip: one or two */
+				a += v ^ -(int32_t)(neg & 1U), w += v ^ -(int32_t)(both & 1U);
 			}
+			const int32_t aq = (int16_t)a, ai = (a - aq) >> 16, wq = (int16_t)w, wi = (w - wq) >> 16;
+			const int32_t ri = ai + wq, rq = aq - wi;       /* (1 - j) a0 + (1 + j) a1 */
+
+			di += ri, dq += rq, ci += m->outer[blk] * ri, cq += m->outer[blk] * rq;
 			if ((blk & 3U) == 3U) {
 				int16_t *const z = m->zd[PER * s + 4 * sym + (int)(blk >> 2)];
 
@@ -119,12 +111,6 @@ static inline __attribute__((always_inline)) void slot(const struct ear_code *c,
 		m->zc[10 * s + sym][0] = (float)cq, m->zc[10 * s + sym][1] = (float)-ci;       /* / j */
 	}
 }
-WCDMA_HOT void ear_rach_slot(const struct ear_code *c, const struct ear_rec *r, double at, double step, int sig, int s, struct ear_sym *m, struct ear_desk *d) { slot(c, r, at, step, sig, s, m, d, 0); }
-/* A quarter of the chips (32 of each 128: two of the control code's signs, which keep the data out of it): for a message 20 dB over the
- * noise, at a third of the time; 6 dB are given away. Blocks of 168 bits only (a data bit of the 360-bit block is 64 chips). Not in the
- * chip's fast code memory: the one-board cell has no kilobyte of it left. */
-void ear_rach_thin(const struct ear_code *c, const struct ear_rec *r, double at, double step, int sig, int s, struct ear_sym *m, struct ear_desk *d) { slot(c, r, at, step, sig, s, m, d, 6); }
-
 static void turn(float z[2], float co, float si)        /* by -angle */
 {
 	const float a = z[0] * co + z[1] * si;

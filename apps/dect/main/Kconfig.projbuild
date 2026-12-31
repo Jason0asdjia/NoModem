@@ -1,0 +1,10 @@
+menu "dect"
+
+    config DECT_ALLOW_TX
+        bool "The radio may transmit"
+        default n
+        help
+            The board is no approved DECT device, and it stops listening 0.15 ms before a random access, which the
+            standard does not allow. Say yes only in a shielded lab, with the boards on a cable. With no, nothing is ever sent.
+
+endmenu

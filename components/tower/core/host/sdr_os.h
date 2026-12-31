@@ -2,6 +2,7 @@
 /* Host stand-in for sdr_os.h: what tower_host.c uses (inet_test.c). */
 #include <stddef.h>
 #include <stdint.h>
+#define SDR_RTC_NOINIT
 int64_t sdr_uptime_ms(void);
 void sdr_sleep_us(uint32_t us);
 int sdr_console_getc(void);

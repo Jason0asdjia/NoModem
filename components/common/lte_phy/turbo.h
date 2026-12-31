@@ -8,9 +8,13 @@
 /* The three streams d of K + 4 soft bits (> 0: bit 1; spoilt) to K bits in out, CRC24A at their end. x: K + 3; work: 16-byte
  * aligned. Up to `halves` half iterations; 1 at the first block with a good CRC that is not all zero, else 0. */
 #define LTE_TURBO_WORK(K) (4U * (K) + 16U * 68U)
-int lte_turbo(int8_t *d, int16_t *x, void *work, int K, int halves, uint8_t *out);
+int lte_turbo_crc(int8_t *d, int16_t *x, void *work, int K, int halves, uint32_t crc, int order, uint8_t *out);	/* another CRC, without its highest bit */
+static inline int lte_turbo(int8_t *d, int16_t *x, void *work, int K, int halves, uint8_t *out) { return lte_turbo_crc(d, x, work, K, halves, 0x864cfb, 24, out); }
 /* The same with x and work from the PUSCH arena; -ENOMEM when they do not fit. */
 int lte_turbo_arena(int8_t *d, int K, int halves, uint8_t *out);
+
+/* The encoder (srsRAN 4G's srsran_tcod_encode). in: packed; out: 3 K + 12 bits, one a byte: x z z' in turns, then the 12 of the tail. */
+void lte_turbo_encode(const uint8_t *in, int K, uint8_t *out);
 
 /* One window of the max-log-MAP decoder of the 8-state LTE turbo code. A branch with systematic bit u and parity p
  * weighs +-x[k] +-y[k] (+: bit 1), so the metrics are twice srsRAN's; all sums saturate at int16.

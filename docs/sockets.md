@@ -130,7 +130,7 @@ slow link: about 350 bytes a second down on our cell ([what else is different](g
 | IP | IPv4 only. |
 | CPU | The radio task owns core 1 during a sign-in and a link; run your tasks on core 0. |
 | Memory | Lowest free internal heap during the example app: about 37 KB; at 20 MHz about 12 KB. |
-| Other cells | The cell must send with two antenna ports. At 10 MHz its middle must be on a whole MHz. Tested against srsRAN's own receiver and transmitter on a PC; on the air only with the cells named in the [README](../README.md). |
+| Other cells | The cell must send with two antenna ports. At 10 MHz its middle must be on a whole MHz. Tested against srsRAN's own receiver and transmitter on a PC; on the air only with the cells named in the [roadmap](roadmap.md). |
 | Phone calls | None. Real 4G calls need a second sign-in and a call server (IMS), which this project does not have. |
 | Missing | Cell search, roaming, power saving, IPv6. Web pages and TLS are too slow to be practical. |
 

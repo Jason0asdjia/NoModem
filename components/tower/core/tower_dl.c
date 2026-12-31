@@ -87,7 +87,7 @@ static size_t ce_size(uint8_t lcid)
 	}
 }
 
-int tower_mac_ul_sdu(const uint8_t *pdu, size_t size, uint8_t want, const uint8_t **sdu, size_t *sdu_len)
+int tower_mac_ul_nth(const uint8_t *pdu, size_t size, uint8_t want, unsigned after, const uint8_t **sdu, size_t *sdu_len)
 {
 	struct { uint8_t lcid; size_t len; bool to_end; } sh[8];
 	size_t n = 0, p = 0;
@@ -112,7 +112,7 @@ int tower_mac_ul_sdu(const uint8_t *pdu, size_t size, uint8_t want, const uint8_
 	for (size_t i = 0; i < n; i++) {
 		size_t len = sh[i].to_end ? (size > p ? size - p : 0) : sh[i].len;
 		if (p + len > size) return -EBADMSG;
-		if (sh[i].lcid == want) { *sdu = pdu + p; *sdu_len = len; return 0; }
+		if (sh[i].lcid == want && !after--) { *sdu = pdu + p; *sdu_len = len; return 0; }
 		p += len;
 		if (sh[i].to_end) break;
 	}
@@ -151,6 +151,23 @@ static uint32_t rrc_bits(const uint8_t *buf, size_t len, size_t *pos, unsigned n
 	return v;
 }
 
+/* The rest of a SetupComplete from bit p on: the RegisteredMME if there is one, the NAS message. */
+static int setup_nas(const uint8_t *rrc, size_t rrc_len, size_t p, bool reg, int err, uint8_t *nas, size_t cap)
+{
+	if (reg) {
+		if (rrc_bits(rrc, rrc_len, &p, 1, &err)) {			/* plmn-Identity present */
+			if (rrc_bits(rrc, rrc_len, &p, 1, &err)) p += 12;	/* mcc: 3 digits */
+			p += rrc_bits(rrc, rrc_len, &p, 1, &err) ? 12 : 8;	/* mnc: 3 or 2 digits */
+		}
+		p += 16 + 8;							/* mmegi + mmec */
+	}
+	size_t nas_len = rrc_bits(rrc, rrc_len, &p, 1, &err) ?			/* OCTET STRING length determinant */
+			 rrc_bits(rrc, rrc_len, &p, 15, &err) : rrc_bits(rrc, rrc_len, &p, 7, &err);
+	if (err || nas_len == 0 || nas_len > cap || p + nas_len * 8 > rrc_len * 8) return -EBADMSG;
+	for (size_t i = 0; i < nas_len; i++) nas[i] = (uint8_t)rrc_bits(rrc, rrc_len, &p, 8, &err);
+	return err ? -EBADMSG : (int)nas_len;
+}
+
 int tower_rrc_setup_complete_nas(const uint8_t *rrc, size_t rrc_len, uint8_t *nas, size_t cap)
 {
 	/* UL-DCCH RRCConnectionSetupComplete-r8 (UPER): a 10-bit message header, then the r8-IEs --
@@ -168,18 +185,7 @@ int tower_rrc_setup_complete_nas(const uint8_t *rrc, size_t rrc_len, uint8_t *na
 	unsigned reg = rrc_bits(rrc, rrc_len, &p, 1, &err);			/* registeredMME present */
 	rrc_bits(rrc, rrc_len, &p, 1, &err);					/* nonCriticalExtension present */
 	rrc_bits(rrc, rrc_len, &p, 3, &err);					/* selectedPLMN-Identity (1..6) */
-	if (reg) {
-		if (rrc_bits(rrc, rrc_len, &p, 1, &err)) {			/* plmn-Identity present */
-			if (rrc_bits(rrc, rrc_len, &p, 1, &err)) p += 12;	/* mcc: 3 digits */
-			p += rrc_bits(rrc, rrc_len, &p, 1, &err) ? 12 : 8;	/* mnc: 3 or 2 digits */
-		}
-		p += 16 + 8;							/* mmegi + mmec */
-	}
-	size_t nas_len = rrc_bits(rrc, rrc_len, &p, 1, &err) ?			/* OCTET STRING length determinant */
-			 rrc_bits(rrc, rrc_len, &p, 15, &err) : rrc_bits(rrc, rrc_len, &p, 7, &err);
-	if (err || nas_len == 0 || nas_len > cap || p + nas_len * 8 > rrc_len * 8) return -EBADMSG;
-	for (size_t i = 0; i < nas_len; i++) nas[i] = (uint8_t)rrc_bits(rrc, rrc_len, &p, 8, &err);
-	return err ? -EBADMSG : (int)nas_len;
+	return setup_nas(rrc, rrc_len, p, reg, err, nas, cap);
 }
 
 int tower_rrc_ul_information_nas(const uint8_t *rrc, size_t rrc_len, uint8_t *nas, size_t cap)
@@ -193,4 +199,32 @@ int tower_rrc_ul_information_nas(const uint8_t *rrc, size_t rrc_len, uint8_t *na
 	for (size_t i = 0; i < nas_len; i++)
 		nas[i] = (uint8_t)((rrc[2 + i] << 3) | (rrc[3 + i] >> 5));
 	return (int)nas_len;
+}
+
+int tower_nb_dl_information(uint8_t transaction, const uint8_t *nas, size_t size, uint8_t *out, size_t cap)
+{
+	const size_t wide = size > 127 ? 16 : 8, need = (10 + wide + size * 8 + 7) / 8;
+	size_t pos = 0;
+	if (size == 0 || size > 1500) return -EINVAL;
+	if (cap < need) return -ENOSPC;
+	memset(out, 0, need);
+	put_bits(out, &pos, 0, 1 + 3);			/* c1: dlInformationTransfer */
+	put_bits(out, &pos, transaction & 3U, 2);
+	put_bits(out, &pos, 0, 1 + 1 + 2);		/* c1, r13; nothing optional */
+	put_bits(out, &pos, (unsigned)size | (wide == 16 ? 0x8000U : 0), (int)wide);
+	for (size_t i = 0; i < size; i++) put_bits(out, &pos, nas[i], 8);
+	return (int)need;
+}
+
+int tower_nb_ul_nas(bool setup, const uint8_t *rrc, size_t rrc_len, uint8_t *nas, size_t cap)
+{
+	size_t p = 0;
+	int err = 0;
+	const unsigned message = rrc_bits(rrc, rrc_len, &p, 1 + 4, &err);
+	if (message != (setup ? 2 : 6)) return -EBADMSG;
+	if (setup) rrc_bits(rrc, rrc_len, &p, 2, &err);				/* rrc-TransactionIdentifier */
+	if (rrc_bits(rrc, rrc_len, &p, 1, &err)) return -EBADMSG;		/* criticalExtensions: r13 */
+	const unsigned there = rrc_bits(rrc, rrc_len, &p, setup ? 6 : 2, &err);
+	if (setup) p += 3 + (there & 0x20U ? 40 : 0);				/* selectedPLMN-Identity, s-TMSI */
+	return setup_nas(rrc, rrc_len, p, setup && (there & 0x10U), err, nas, cap);
 }

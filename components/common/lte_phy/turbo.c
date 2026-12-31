@@ -9,18 +9,18 @@
 #include "turbo.h"
 
 extern const uint32_t f1_list[], f2_list[];
-/* The hard decisions of l and their CRC24A (over the block and its CRC: 0): 1 when valid and not all zero. */
-static int check(const int16_t *l, uint8_t *out, int K)
+/* The hard decisions of l and their CRC (over the block and its CRC: 0): 1 when valid and not all zero. */
+static int check(const int16_t *l, uint8_t *out, int K, uint32_t crc, int order)
 {
 	uint32_t r = 0, byte = 0, any = 0;
 	for (int i = 0; i < K; i++) {
 		const uint32_t bit = l[i] > 0;
 		byte = byte << 1 | bit;
-		r = r << 1 ^ (((r >> 23) ^ bit) & 1U ? 0x864cfbU : 0U);
+		r = r << 1 ^ (((r >> (order - 1)) ^ bit) & 1U ? crc : 0U);
 		if (i % 8 == 7) out[i / 8] = (uint8_t)byte;
-		if (i < K - 24) any |= bit;
+		if (i < K - order) any |= bit;
 	}
-	return any && (r & 0xffffffU) == 0;
+	return any && r << (32 - order) == 0;
 }
 
 /* The max-log-MAP decoder of srsRAN's trellis over windows of TW bits, the backward metrics of each trained from TR bits beyond it (32 cost 0.35 dB at code
@@ -74,7 +74,7 @@ static inline int16_t clip(int v, int lim)
 
 /* The iterations: decoder 1 on the systematic bits, decoder 2 on the interleaved ones, each with the other's extrinsic. work: a1,
  * e1 and the backward metrics bw (8 x (TR + 3), 16-byte aligned). */
-int lte_turbo(int8_t *d, int16_t *x, void *work, int K, int halves, uint8_t *out)
+int lte_turbo_crc(int8_t *d, int16_t *x, void *work, int K, int halves, uint32_t crc, int order, uint8_t *out)
 {
 	int16_t *const a1 = work, *const e1 = a1 + K, *const bw = (int16_t *)work + 2 * K; /* K: a multiple of 8 */
 	const int ci = srsran_cbsegm_cbindex((uint32_t)K), n = K + 4;
@@ -97,7 +97,7 @@ int lte_turbo(int8_t *d, int16_t *x, void *work, int K, int halves, uint8_t *out
 			for (unsigned i = 0; i < (unsigned)K; i++) x[i] = e1[(f1 + f2 * i) % (unsigned)K * i % (unsigned)K];
 			map_dec(x, d + 2 * n, K, bw, a1, f1, f2);
 		}
-		if (check(it & 1 ? a1 : e1, out, K)) return 1;
+		if (check(it & 1 ? a1 : e1, out, K, crc, order)) return 1;
 	}
 	return 0;
 }
@@ -108,4 +108,41 @@ int lte_turbo_arena(int8_t *d, int K, int halves, uint8_t *out)
 	void *work = pusch_arena_alloc(LTE_TURBO_WORK((unsigned)K));
 
 	return x && work ? lte_turbo(d, x, work, K, halves, out) : -ENOMEM;
+}
+
+/* srsRAN's LTE turbo encoder (srsran_tcod_encode) with the QPP interleaver of K (a size of 36.212 Table
+ * 5.1.3-3, so a single code block without filler). in: packed. out: 3K+12 bits, sys/p1/p2 interleaved then the 12 tail bits. */
+void lte_turbo_encode(const uint8_t *in, int K, uint8_t *out)
+{
+	const int index = srsran_cbsegm_cbindex((uint32_t)K), F1 = (int)f1_list[index], F2 = (int)f2_list[index];
+	int pi = 0, step = (F1 + F2) % K;   /* pi = (F1 i + F2 i^2) mod K, by differences */
+	uint8_t r1_0 = 0, r1_1 = 0, r1_2 = 0, r2_0 = 0, r2_1 = 0, r2_2 = 0;
+	int k = 0;
+	for (int i = 0; i < K; i++) {
+		uint8_t bit = in[i / 8] >> (7 - i % 8) & 1;
+		out[k++] = bit;
+		uint8_t fb = bit ^ (r1_2 ^ r1_1);
+		out[k++] = r1_2 ^ (r1_0 ^ fb);
+		r1_2 = r1_1; r1_1 = r1_0; r1_0 = fb;
+		bit = in[pi / 8] >> (7 - pi % 8) & 1;
+		pi = (pi + step) % K;
+		step = (step + 2 * F2) % K;
+		fb = bit ^ (r2_2 ^ r2_1);
+		out[k++] = r2_2 ^ (r2_0 ^ fb);
+		r2_2 = r2_1; r2_1 = r2_0; r2_0 = fb;
+	}
+	for (int j = 0; j < 3; j++) {
+		const uint8_t bit = r1_2 ^ r1_1;
+		out[k++] = bit;
+		const uint8_t fb = bit ^ (r1_2 ^ r1_1);
+		out[k++] = r1_2 ^ (r1_0 ^ fb);
+		r1_2 = r1_1; r1_1 = r1_0; r1_0 = fb;
+	}
+	for (int j = 0; j < 3; j++) {
+		const uint8_t bit = r2_2 ^ r2_1;
+		out[k++] = bit;
+		const uint8_t fb = bit ^ (r2_2 ^ r2_1);
+		out[k++] = r2_2 ^ (r2_0 ^ fb);
+		r2_2 = r2_1; r2_1 = r2_0; r2_0 = fb;
+	}
 }

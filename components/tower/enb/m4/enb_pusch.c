@@ -5,6 +5,7 @@
  * float phasor. Back end: the direct DFT of all symbols bin pair by bin pair (one int16 phasor for all), then per
  * symbol equalizer, mixed-radix inverse DFT and soft bits in float. */
 #include "enb_pusch.h"
+#include "enb_code.h"
 #include "enb_pusch_pie.h"
 #include "turbo.h"
 
@@ -296,32 +297,6 @@ static inline int16_t clip(int v, int lim)
 	return (int16_t)(v > lim ? lim : v < -lim ? -lim : v);
 }
 
-/* Channel de-interleaver (e = (12 row + column) 2 + bit, sent column by column) and rate de-matching of the E soft
- * bits into d's three streams (36.212 5.1.4.1): from column 24 rv + 2 of the circular buffer (32 columns of R of
- * stream 0, then 32 of pairs of streams 1 and 2), skipping the nd dummies, summing the repetitions. */
-static void dematch(const int8_t *llr, int E, unsigned rv, int8_t *d, int K)
-{
-	static const uint8_t perm[32] = {0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
-					 1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31};
-	const int n = K + 4, R = (n + 31) / 32, nd = 32 * R - n;
-	int c = 24 * (int)rv + 2;
-	if (c >= 32) c = 32 + (c - 32) / 2;
-	memset(d, 0, (size_t)(3 * n));
-	const int8_t *p = llr;
-	for (int e = 0;; c = (c + 1) % 64)
-		for (int r = 0; r < R; r++)
-			for (int s = c >= 32; s <= 2 * (c >= 32); s++) {
-				int y = 32 * r + perm[c % 32] + (s == 2) - nd;
-				if (y == n) y = -nd;
-				if (y < 0) continue;
-				if (e == E) return;
-				int8_t *o = d + s * n + y;
-				*o = (int8_t)clip(*o + *p, 127);
-				p += e++ % 2 ? E / 12 - 1 : 1;   /* the pair, then the next column, then the next row */
-				if (p >= llr + E) p -= E - 2;
-			}
-}
-
 /* Work: the demodulator's (the 14 symbols' bins, over them the equalizer and the E soft bits, three float vectors; q
  * over those) or the turbo decoder's (a1, e1, the window, the block), whichever is larger; then the decoder input and x, in
  * the consumed iq or after it. */
@@ -450,7 +425,7 @@ estimate:
 
 	int8_t *d = s2;
 	uint8_t *block = (uint8_t *)work + LTE_TURBO_WORK(K);
-	dematch(llr, E, c->rv, d, K);
+	enb_dematch(llr, E, E / 12 - 1, c->rv, d, K);	/* through the channel interleaver: e = (12 row + column) 2 + bit, sent column by column */
 	r->crc_ok = lte_turbo(d, (int16_t *)(d + (3 * K + 13) / 2 * 2), work, K, HALF_ITERS, block);
 	if (!r->crc_ok) return -1;
 	memcpy(pdu, block, c->tbs / 8);

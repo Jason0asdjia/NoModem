@@ -70,6 +70,35 @@ do both at once, so a cell on one board falls silent for some frames, tells phon
 then. The phone has one radio too: it hears its cell all the time while connected, and turns away for the 27 ms of a random access: a knock, the cell's answer, the message.
 With a second board that only listens, the first one never has to stop: that is what a phone call needs.
 
+## NB-IoT
+
+The NB-IoT cell (`apps/nb_cell`) has the 4G cell's core network, channel coding and texts (`components/tower/core`, `enb_code.c`) under a radio side of its own,
+`components/tower/nb`. The carrier is 200 kHz wide: twelve tones, and one of them carries all that a device sends. A device either sends or
+hears, never both, and so does the cell: it falls silent for the 8 to 35 ms in which it has told a device to send, and every 320 ms for the
+knocks of new ones. The signal down is made at 2.5 million values a second and drawn out to the converter's 40 million by straight lines. There is no channel
+for data beside the signalling: each packet travels inside an encrypted message to the core.
+
+## DECT NR+
+
+`apps/dect` is either side of a DECT NR+ link (ETSI TS 103 636, version 1.5.1), the fixed one (FT, as an access point) or the portable one
+(PT), 1.7 MHz wide between 1880 and 1900 MHz. Both share `components/common/dect`: the signal (`dect_send.c`, `dect_hear.c`), the messages
+(`dect_mac.c`) and who sends when (`dect_link.c`). Every 100 ms the fixed side sends a beacon that says where others may knock; one that
+knocks gets a place of its own each way every 20 ms. Reading and building packets fills the rest of that time. A piece of data is repeated
+until the other side confirms it, so all of it arrives, once and in order; lost packets cost time only. Each side tells the other how fast a
+signal it can read just now, from robust (MCS 0) to about ten times as fast (MCS 4). The portable side keeps its radio on the fixed side's
+frequency all the time.
+
+**How it is tested:** by [DECT-NR-Plus-SDR](https://github.com/maximpenner/DECT-NR-Plus-SDR), an open program by Maxim Penner (AGPL-3.0). It reads
+our signal and messages, and we read its. None of its code is in ours; the test links with it on a PC.
+
+**Two of our boards on a cable:** the chip makes 1890 MHz with a frequency divider that also lets out a second signal at 7/5 of it, 2646 MHz
+(worked out from recordings, not measured there). Another ESP32-S3 hears that too, and if it hears 1890 MHz badly, the two disturb each other.
+A filter for 1.9 GHz in the cable should help.
+
+**Where it leaves the standard:** before a random access a device must listen until the moment it sends, and send only if the channel is free.
+Our radio needs 0.036 ms to turn around (measured), and the program stops listening 0.15 ms before it sends. We found nothing in the standard
+that allows such a gap. So the app sends in a lab build only, for boards on a cable. Also missing: security, joining the good parts of a packet and its repeats, more than one link.
+
 ## Where to look in the code
 
 | You want to | Look at |
@@ -81,4 +110,5 @@ With a second board that only listens, the first one never has to stop: that is 
 | See the test cell | `components/tower/enb/` (radio), `components/tower/core/` (sign-in), `apps/cell_tower/main/app_main.c` |
 | See 5G | `components/tower/nr/nr_gnb.h` (cell), `components/modem/nr_ue/include/nr_connect.h` (phone), `components/common/nr_l3/include/` (messages, link, core) |
 | See 3G | `components/tower/umts/` (cell), `components/modem/umts_ue/` (phone), `components/common/umts/include/` (messages, link, core) |
+| See NB-IoT | `components/tower/nb/nb_site.h` (the timetable), `nb_dl.h` (down), `nb_ul.h` (up) |
 | See the radio driver | `components/common/esp_sdr/include/esp_sdr/` |

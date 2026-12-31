@@ -9,7 +9,8 @@ enum { conn_idle, conn_setup, conn_auth, conn_link, conn_over };	/* setup: a pie
 enum { nas_header = 6 };	/* A protected NAS message: security header type + MAC (4) + sequence number, then the inner */
 
 /* SRB1's receiver is the link's from the start: tower_attach goes on with it. */
-static struct s3_lte_rlc_am_rx *srb1(const struct tower_conn *c) { return &c->link->rb[0].rx; }
+static unsigned lcid(const struct tower_conn *c) { return c->net->nb ? TOWER_DRB_LCID : 1; }	/* SRB1bis' */
+static struct s3_lte_rlc_am_rx *srb1(const struct tower_conn *c) { return &c->link->rb[lcid(c) - 1].rx; }
 
 void tower_conn_start(struct tower_conn *c)
 {
@@ -92,6 +93,11 @@ static void deliver(void *context, const uint8_t *pdcp, size_t size)
 {
 	struct heard *h = context;
 	if (size < 6 || h->n > 0) return;
+	if (h->c->net->nb) {
+		const bool first = h->c->phase < conn_auth;
+		h->n = tower_nb_ul_nas(first, pdcp, size, first ? h->c->req : h->nas, first ? sizeof(h->c->req) : sizeof(h->nas));
+		return;
+	}
 	h->n = h->c->phase < conn_auth ? tower_rrc_setup_complete_nas(pdcp + 1, size - 5, h->c->req, sizeof(h->c->req)) :
 					 tower_rrc_ul_information_nas(pdcp + 1, size - 5, h->nas, sizeof(h->nas));
 }
@@ -102,6 +108,12 @@ int tower_conn_msg3(const uint8_t *mac, size_t size, uint16_t rnti)
 	size_t n;
 	if (size >= 7 && mac[0] == 0) return (mac[1] & 0xc0U) == 0x40U ? TOWER_MSG3_REQUEST : 0;
 	return tower_mac_ul_sdu(mac, size, 27, &p, &n) == 0 && n == 2 && (p[0] << 8 | p[1]) == rnti ? TOWER_MSG3_CRNTI : 0;
+}
+
+int tower_conn_nb_msg3(const uint8_t *mac, size_t size, uint16_t rnti)
+{
+	if (size >= 11 && mac[0] == 0) return (mac[2] & 0xe0U) == 0x20U ? TOWER_MSG3_REQUEST : 0;
+	return tower_conn_msg3(mac, size, rnti) == TOWER_MSG3_CRNTI ? TOWER_MSG3_CRNTI : 0;
 }
 
 enum tower_conn_event tower_conn_ul(struct tower_conn *c, uint32_t frame, const uint8_t *mac, size_t size,
@@ -127,14 +139,17 @@ enum tower_conn_event tower_conn_ul(struct tower_conn *c, uint32_t frame, const 
 	/* The message that is due, whole or its last piece (a long SetupComplete comes in two or three AMD PDUs). An
 	 * old one again with a poll: our STATUS for it was lost, the receiver asks for it again. */
 	const bool first = c->phase < conn_auth;
-	if (tower_mac_ul_sdu(mac, size, 1, &pdu, &n) || s3_lte_rlc_am_rx_pdu(rx, pdu, n, deliver, &h) < 0) return TOWER_CONN_NONE;
+	bool any = false;
+	for (unsigned i = 0; tower_mac_ul_nth(mac, size, (uint8_t)lcid(c), i, &pdu, &n) == 0; i++)	/* before the message its STATUS may stand */
+		any |= s3_lte_rlc_is_data(pdu, n) && s3_lte_rlc_am_rx_pdu(rx, pdu, n, deliver, &h) >= 0;
+	if (!any) return TOWER_CONN_NONE;
 	if (first) c->phase = conn_setup;
 	if (h.n < 2 || (!first && c->request)) return TOWER_CONN_NONE;
 	n = (size_t)h.n;
 	tower_attach_init(c->link, c->net, rx->vr_r, c->k, 1U + c->k, c->k);	/* Wipes the receiver, too */
 	rx->status_needed = true;		/* The UE polls with every message */
 	if (first) {
-		c->req_size = (uint8_t)n;
+		c->req_size = (uint16_t)n;
 		c->dl_frame = frame;
 		if (!tower_attach_service(c->link, c->count, c->req, n)) return choose(c, rand16);
 		c->phase = conn_link;
@@ -174,7 +189,9 @@ int tower_conn_dl(struct tower_conn *c, uint32_t frame, uint8_t *mac)
 	struct s3_lte_rlc_am_rx *rx = srb1(c);
 	uint8_t nas[40], rrc[64], pdcp[80], amd[90];
 	const bool data = c->link->state == TOWER_ATTACH_ACTIVE && c->link->tx.size;	/* a packet waits for its ACK */
-	const bool due = (int32_t)(frame - c->dl_frame) >= (data ? TOWER_CONN_POLL_DATA : TOWER_CONN_POLL);
+	const bool nb = c->net->nb;
+	const int tbs = nb ? TOWER_CONN_NB_TBS : TOWER_CONN_TBS, big = nb ? TOWER_CONN_NB_TBS : TOWER_CONN_BIG;
+	const bool due = (int32_t)(frame - c->dl_frame) >= (nb ? TOWER_CONN_NB_POLL : data ? TOWER_CONN_POLL_DATA : TOWER_CONN_POLL);
 	int n = 0, rlc = 0;			/* The MAC PDU's size, or an RLC PDU in amd for it */
 	if (!tower_conn_live(c)) return 0;
 	if (c->phase == conn_link) {
@@ -185,10 +202,10 @@ int tower_conn_dl(struct tower_conn *c, uint32_t frame, uint8_t *mac)
 			c->moved = frame;
 		c->oldest = oldest;
 		/* An attach that does not go on, a UE that is silent for long or does not answer: the release. */
-		if ((int32_t)(frame - c->ul_frame) >= (!up ? TOWER_CONN_PROBE : tower_text_waits(c->net, c->link->who) ? TOWER_CONN_YIELD : TOWER_CONN_IDLE) ||
+		if ((int32_t)(frame - c->ul_frame) >= (!up ? TOWER_CONN_PROBE : tower_text_waits(c->net, c->link->who) ? TOWER_CONN_YIELD : nb ? TOWER_CONN_NB_IDLE : TOWER_CONN_IDLE) ||
 		    (int32_t)(frame - c->moved) >= TOWER_CONN_STUCK ||
 		    (late && due && c->probes == TOWER_CONN_POLLS)) tower_attach_release(c->link);
-		n = tower_attach_dl(c->link, mac, up ? TOWER_CONN_BIG : TOWER_CONN_TBS);
+		n = tower_attach_dl(c->link, mac, up ? big : tbs);
 		/* Nothing new: a PDU that waits for its ACK goes again, with a limit. With none a released link is over,
 		 * and an attached UE that is silent gets a probe: SRB1's last PDU number again with a poll, which a UE
 		 * that is there drops and answers with its STATUS (TS 36.322 5.2.3). */
@@ -199,31 +216,32 @@ int tower_conn_dl(struct tower_conn *c, uint32_t frame, uint8_t *mac)
 			const bool send = !up || c->polls < TOWER_CONN_SPREAD || c->polls % TOWER_CONN_SPREAD == 0;
 			c->polls++;
 			if (give_up) n = -ETIMEDOUT;
-			else if (send && tower_attach_retry(c->link)) n = tower_attach_dl(c->link, mac, up ? TOWER_CONN_BIG : TOWER_CONN_TBS);
+			else if (send && tower_attach_retry(c->link)) n = tower_attach_dl(c->link, mac, up ? big : tbs);
 			else c->dl_frame = frame;	/* A poll time left out: the next one counts from here */
 		} else if (n == 0 && due && c->link->state == TOWER_ATTACH_RELEASED) {
 			n = -ECONNRESET;
 		} else if (n == 0 && due && up && late) {
 			c->probes++;
-			rlc = tower_rlc_amd((c->link->rb[0].tx_sn - 1U) & 1023U, true, (const uint8_t *)"", 1, amd, sizeof(amd));
+			rlc = tower_rlc_amd((c->link->rb[lcid(c) - 1].tx_sn - 1U) & 1023U, true, (const uint8_t *)"", 1, amd, sizeof(amd));
 		}
 	} else if (rx->status_needed) {
 		rx->status_needed = false;
 		rlc = s3_lte_rlc_am_status(rx, amd, sizeof(amd));
 	} else if (c->phase == conn_setup) {
 		/* The rest of the SetupComplete does not come */
-		if ((int32_t)(frame - c->ul_frame) >= TOWER_CONN_POLL * TOWER_CONN_POLLS) n = -ETIMEDOUT;
+		if ((int32_t)(frame - c->ul_frame) >= (nb ? TOWER_CONN_NB_POLL : TOWER_CONN_POLL) * TOWER_CONN_POLLS) n = -ETIMEDOUT;
 	} else if (c->request || due) {
 		/* The Authentication Request; with no answer the same PDU again (RLC SN, PDCP COUNT) as a new block: to
 		 * the UE's NAS that is still one request. */
 		rlc = !c->request && c->polls++ >= TOWER_CONN_POLLS ? -ETIMEDOUT : tower_emm_auth_request(&c->av, nas, sizeof(nas));
 		c->k += c->request;
 		c->request = false;
-		rlc = rlc < 0 ? rlc : tower_rrc_dl_information_transfer(0, nas, (size_t)rlc, rrc, sizeof(rrc));
-		rlc = rlc < 0 ? rlc : tower_pdcp_srb1_dl((uint8_t)(c->k - 1U), rrc, (size_t)rlc, pdcp, sizeof(pdcp));
+		rlc = rlc < 0 ? rlc : nb ? tower_nb_dl_information(0, nas, (size_t)rlc, pdcp, sizeof(pdcp)) : tower_rrc_dl_information_transfer(0, nas, (size_t)rlc, rrc, sizeof(rrc));
+		if (!nb) rlc = rlc < 0 ? rlc : tower_pdcp_srb1_dl((uint8_t)(c->k - 1U), rrc, (size_t)rlc, pdcp, sizeof(pdcp));
 		rlc = rlc < 0 ? rlc : tower_rlc_amd(c->k - 1U, true, pdcp, (size_t)rlc, amd, sizeof(amd));
 	}
-	if (rlc) n = rlc < 0 ? rlc : tower_mac_dl_srb1(amd, (size_t)rlc, TOWER_CONN_TBS, mac);
+	if (rlc) n = rlc < 0 ? rlc : tower_mac_dl_srb1(amd, (size_t)rlc, (size_t)tbs, mac);
+	if (rlc > 0) mac[0] = (uint8_t)(0x20U | lcid(c));
 	if (n > 0 && tower_conn_polls(mac)) c->dl_frame = frame;	/* t-PollRetransmit: a STATUS in between leaves it alone */
 	if (n < 0) c->phase = conn_over;
 	return n > 0 ? n : 0;

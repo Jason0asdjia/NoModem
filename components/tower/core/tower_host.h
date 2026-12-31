@@ -16,9 +16,12 @@
 #include <stdint.h>
 
 /* The largest packet, told to the phone in the attach and to the PC in every question: what the RLC takes behind two bytes
- * of PDCP (1020 in the 4G cell, seven of its blocks). */
+ * of PDCP (1020 in the 4G cell, seven of its blocks), or behind the NAS and RRC messages that carry it in NB-IoT. */
 #include "s3_lte_dl.h"
-enum { TOWER_HOST_MTU = S3_LTE_RLC_SDU_BYTES - 2 };
+#ifndef TOWER_HOST_HEAD
+#define TOWER_HOST_HEAD 2
+#endif
+enum { TOWER_HOST_MTU = S3_LTE_RLC_SDU_BYTES - TOWER_HOST_HEAD };
 
 /* on: the PC forwards. up: a phone's packet for the PC. down: a packet from the PC for the phone with address ue, into
  * ip; its size, 0 for none. Call it every frame or so while the phone has nothing else to get. capacity 0: nothing is asked
@@ -29,5 +32,6 @@ size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity);
 
 /* What the PC sends outside of these answers (a line typed at the console), byte by byte; NULL: dropped. */
 extern void (*tower_host_console)(uint8_t c);
+extern struct tower_host_count { uint32_t up, down, late; } tower_host_count;	/* packets; late: from the PC, but no phone took it in time */
 
 #endif

@@ -9,7 +9,8 @@
 #include "sdr_os.h"
 
 void (*tower_host_console)(uint8_t c);
-enum { gone = 30 };
+struct tower_host_count tower_host_count;
+enum { gone = 30, wait = TOWER_HOST_HEAD > 2 ? 10000 : 1000 };	/* ms, for a packet: in NB-IoT the one before it takes a second */
 static unsigned unanswered = gone;	/* Our questions, one a second, since the PC's last answer; gone: the path is off */
 
 static uint32_t now(void) { return (uint32_t)sdr_uptime_ms(); }
@@ -18,6 +19,7 @@ bool tower_host_on(void) { return unanswered < gone; }
 
 void tower_host_up(const uint8_t *ip, size_t size)
 {
+	tower_host_count.up++;
 	for (size_t at = 0; at < size; at += 24) {
 		char line[56];
 		int n = snprintf(line, sizeof(line), at ? "ip-" : "ip+");
@@ -53,10 +55,12 @@ size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity)
 		got = 0;
 	}
 	const bool ours = whole && size > 2 && size - 2 <= capacity && !memcmp(in + 2 + 16, ue, 4);
-	if (ours) memcpy(ip, in + 2, size - 2);
+	if (ours) memcpy(ip, in + 2, size - 2), tower_host_count.down++;
 	if (whole) unanswered = 0;
-	/* A packet for another phone waits a second for it; so does the rest of a broken one. */
-	if (ours || (whole && size == 2) || (got && now() - since > 1000)) got = asked = 0;
+	/* A packet for another phone waits for it; the rest of a broken one a second. */
+	const bool late = got && now() - since > (whole ? wait : 1000);
+	tower_host_count.late += late && whole && size > 2 && !ours;
+	if (ours || (whole && size == 2) || late) got = asked = 0;
 	if (!got && capacity && (!asked || now() - asked > 1000)) {
 		(void)sdr_console_printf("ip? %u\n", (unsigned)(capacity < TOWER_HOST_MTU ? capacity : TOWER_HOST_MTU));
 		asked = now();

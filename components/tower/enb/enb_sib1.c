@@ -1,10 +1,10 @@
 /* SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited */
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* See enb_sib1.h. Every step mirrors the UE decoder in components/common/lte_phy/dl_rar.c; the comments name the
- * decoder function each one inverts. Written for this project except turbo_encode, which is srsRAN 4G's srsran_tcod_encode (as msg3_real_encode.c's
- * tcod_encode_adapted); rate matching is srsRAN's srsran_rm_turbo_tx (lte_phy/rm_turbo.c, compiled in). */
+ * decoder function each one inverts. Written for this project; the turbo encoder is lte_phy/turbo.c's, rate matching is srsRAN's srsran_rm_turbo_tx (lte_phy/rm_turbo.c, compiled in). */
 
 #include "enb_sib1.h"
+#include "enb_code.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -13,6 +13,7 @@
 #include "cell_regs.h"
 #include "esp_sdr/dl_decode.h"
 #include "srsran.h"
+#include "turbo.h"
 
 #ifndef M_SQRT1_2
 #define M_SQRT1_2 0.70710678118654752440
@@ -96,17 +97,6 @@ int enb_sib1_message(const struct enb_sib1_info *in, uint8_t out[ENB_SIB1_TBS / 
 
 /* ---- coding helpers -------------------------------------------------------------------------------------------- */
 
-/* CRC16 of the DCI (dl_rar.c dl_crc16). */
-static unsigned crc16(const uint8_t *bits, int n)
-{
-	unsigned crc = 0;
-	for (int i = 0; i < n; i++) {
-		const unsigned fb = ((crc >> 15) & 1U) ^ bits[i];
-		crc = ((crc << 1) & 0xffffU) ^ (fb ? 0x1021U : 0);
-	}
-	return crc;
-}
-
 /* Bit i of a packed block, MSB first. */
 static unsigned bit_at(const uint8_t *b, int i) { return b[i >> 3] >> (7 - (i & 7)) & 1U; }
 
@@ -120,75 +110,6 @@ static void crc24a_attach(uint8_t *b, int n)
 		if (fb) crc ^= 0x864CFBU;
 	}
 	for (int i = 0; i < 3; i++) b[n / 8 + i] = (uint8_t)(crc >> (16 - 8 * i));
-}
-
-static int parity7(unsigned v) { v &= 0x7F; v ^= v >> 4; v ^= v >> 2; v ^= v >> 1; return v & 1; }
-
-/* Tail-biting K=7 rate-1/3 convolutional code (0133, 0171, 0165): c[3i + stream], as enb_pbch's (on-air
- * verified) and the inverse of the decoder's pdcch_exact_codeword / tb_viterbi. */
-static void conv_tb(const uint8_t *in, int n, uint8_t *c)
-{
-	unsigned state = 0;
-	for (int i = n - 6; i < n; i++) state = (state >> 1) | ((unsigned)in[i] << 5);
-	for (int i = 0; i < n; i++) {
-		const unsigned reg = ((unsigned)in[i] << 6) | state;
-		c[3 * i + 0] = (uint8_t)parity7(reg & 0133U);
-		c[3 * i + 1] = (uint8_t)parity7(reg & 0171U);
-		c[3 * i + 2] = (uint8_t)parity7(reg & 0165U);
-		state = (state >> 1) | ((unsigned)in[i] << 5);
-	}
-}
-
-/* PDCCH rate matching map (dl_rar.c pdcch_rate_map): transmitted bit i carries coded bit map[i % DCI_CODED]. */
-static void dci_rate_map(uint8_t map[DCI_CODED])
-{
-	static const uint8_t perm[32] = {1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31,
-					 0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30};
-	enum { rows = (DCI_BITS + 31) / 32, dummies = rows * 32 - DCI_BITS };
-	int used = 0;
-	for (int stream = 0; stream < 3; stream++)
-		for (int col = 0; col < 32; col++)
-			for (int row = 0; row < rows; row++) {
-				const int bit = row * 32 + perm[col] - dummies;
-				if (bit >= 0) map[used++] = (uint8_t)(3 * bit + stream);
-			}
-}
-
-/* srsRAN's LTE turbo encoder (srsran_tcod_encode) with the QPP interleaver of K (a size of 36.212 Table
- * 5.1.3-3, so a single code block without filler). in: packed. out: 3K+12 bits, sys/p1/p2 interleaved then the 12 tail bits. */
-static void turbo_encode(const uint8_t *in, int K, uint8_t *out)
-{
-	const int index = srsran_cbsegm_cbindex((uint32_t)K), F1 = (int)f1_list[index], F2 = (int)f2_list[index];
-	int pi = 0, step = (F1 + F2) % K;   /* pi = (F1 i + F2 i^2) mod K, by differences */
-	uint8_t r1_0 = 0, r1_1 = 0, r1_2 = 0, r2_0 = 0, r2_1 = 0, r2_2 = 0;
-	int k = 0;
-	for (int i = 0; i < K; i++) {
-		uint8_t bit = (uint8_t)bit_at(in, i);
-		out[k++] = bit;
-		uint8_t fb = bit ^ (r1_2 ^ r1_1);
-		out[k++] = r1_2 ^ (r1_0 ^ fb);
-		r1_2 = r1_1; r1_1 = r1_0; r1_0 = fb;
-		bit = (uint8_t)bit_at(in, pi);
-		pi = (pi + step) % K;
-		step = (step + 2 * F2) % K;
-		fb = bit ^ (r2_2 ^ r2_1);
-		out[k++] = r2_2 ^ (r2_0 ^ fb);
-		r2_2 = r2_1; r2_1 = r2_0; r2_0 = fb;
-	}
-	for (int j = 0; j < 3; j++) {
-		const uint8_t bit = r1_2 ^ r1_1;
-		out[k++] = bit;
-		const uint8_t fb = bit ^ (r1_2 ^ r1_1);
-		out[k++] = r1_2 ^ (r1_0 ^ fb);
-		r1_2 = r1_1; r1_1 = r1_0; r1_0 = fb;
-	}
-	for (int j = 0; j < 3; j++) {
-		const uint8_t bit = r2_2 ^ r2_1;
-		out[k++] = bit;
-		const uint8_t fb = bit ^ (r2_2 ^ r2_1);
-		out[k++] = r2_2 ^ (r2_0 ^ fb);
-		r2_2 = r2_1; r2_1 = r2_0; r2_0 = fb;
-	}
 }
 
 /* Scramble bits in place with the Gold sequence c_init (36.211 7.2) from its chip `skip` on. */
@@ -265,7 +186,7 @@ int enb_dl1a_pdsch(struct enb_dl1a *s, const uint8_t *msg, int tbs, void *work)
 	if (tbs < 16 || tbs > ENB_DL1A_TBS_MAX || K % 8 != 0 || tbs != enb_dl1a_tbs(g)) return -1;
 	memcpy(tb, msg, (size_t)tbs / 8);
 	crc24a_attach(tb, tbs);
-	turbo_encode(tb, K, cw);
+	lte_turbo_encode(tb, K, cw);
 	s->pdsch_e = pdsch_bits(s->sf, g->cfi, g->rb_start, g->nprb, 14);
 	if (s->pdsch_e > ENB_DL1A_E_MAX) s->pdsch_e = ENB_DL1A_E_MAX;   /* the last symbols: the tower does not send them */
 	if (srsran_rm_turbo_tx(wbuf, RM_WORK(TB_KMAX), cw, (uint32_t)(3 * K + 12), s->pdsch,
@@ -305,12 +226,11 @@ int enb_dl1a_pdcch(const struct enb_dl1a_grant *g, uint32_t pci, int sf, uint8_t
 	for (int i = 0; i < 11; i++) dci[2 + i] = (uint8_t)(((unsigned)riv >> (10 - i)) & 1U);
 	for (int i = 0; i < 5; i++) dci[13 + i] = (uint8_t)(((unsigned)g->itbs >> (4 - i)) & 1U);
 	for (int i = 0; i < 8; i++) dci[18 + i] = (uint8_t)((tail8 >> (7 - i)) & 1U);
-	const unsigned crc = crc16(dci, DCI_PAYLOAD) ^ g->rnti;
+	const unsigned crc = enb_crc(dci, DCI_PAYLOAD, ENB_CRC16) ^ g->rnti;
 	for (int i = 0; i < 16; i++) dci[DCI_PAYLOAD + i] = (uint8_t)((crc >> (15 - i)) & 1U);
-	uint8_t coded[DCI_CODED], map[DCI_CODED];
-	conv_tb(dci, DCI_BITS, coded);
-	dci_rate_map(map);
-	for (int i = 0; i < 72 * g->agg; i++) pdcch[i] = coded[map[i % DCI_CODED]];
+	uint8_t coded[DCI_CODED];
+	enb_conv(dci, DCI_BITS, coded);
+	for (int i = 0; i < 72 * g->agg; i++) pdcch[i] = coded[i % DCI_CODED];
 	scramble(pdcch, 72 * g->agg, (uint32_t)sf * 512U + pci, 72U * (unsigned)g->cce);
 	return 0;
 }
@@ -444,7 +364,7 @@ int enb_phich_prepare(struct enb_phich *p, uint32_t pci, int phich_res, int sf, 
 	 * (!x, x) for w = +-j. */
 	const int seq = rb / r.phich_groups % 8;
 	uint8_t x[12];
-	for (int i = 0; i < 12; i++) x[i] = (uint8_t)(parity7((unsigned)(seq & i & 3)) ^ (ack != 0));
+	for (int i = 0; i < 12; i++) x[i] = (uint8_t)(__builtin_parity((unsigned)(seq & i & 3)) ^ (ack != 0));
 	scramble(x, 12, (uint32_t)(sf + 1) * (2U * pci + 1U) * 512U + pci, 0);
 	for (int i = 0; i < 12; i++) {
 		p->bits[2 * i] = (uint8_t)(x[i] ^ (seq >= 4));

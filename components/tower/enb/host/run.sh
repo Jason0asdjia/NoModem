@@ -21,7 +21,7 @@ common="-O2 -g -Wall -Wno-unused-function -Wno-format -fno-strict-aliasing -D_GN
  -I$repo/components/modem/phy10 -I$repo/components/modem/lte_ue -I$out"
 srcs="$repo/components/modem/lte_ue/s3_lte_msg4.c $repo/components/modem/lte_ue/s3_lte_dl.c $here/rx_host.c $here/host_stubs.c $repo/apps/cell_scan/main/sib1.c $repo/components/modem/phy10/prach_gen.c \
  $m4/host/enb_ctrl_resamp_ref.c $m4/host/enb_pusch_pie_ref.c"
-for f in frame pbch grid sib1 sib2 beacon pbch_live fill ctrl; do srcs="$srcs $enb/enb_$f.c"; done
+for f in frame code pbch grid sib1 sib2 beacon pbch_live fill ctrl; do srcs="$srcs $enb/enb_$f.c"; done
 for f in prach rar pusch msg4; do srcs="$srcs $m4/enb_$f.c"; done
 for f in cell_regs dft_pruned vecstub sequence crc cbsegm tc_interl_lte rm_turbo ra turbo turbo_ref lte_tables \
 	 system_info mac_pdu zc_sequence ul_precode symbol_stream pucch1a; do srcs="$srcs $phy/$f.c"; done

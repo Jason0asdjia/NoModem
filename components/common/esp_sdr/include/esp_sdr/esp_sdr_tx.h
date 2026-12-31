@@ -83,6 +83,8 @@ struct esp_sdr_tx_stream_stats {
 /* Cycles by which the seam after the slot that plays is longer than ESP_SDR_SEAM_CYCLES (a trim for the crystal): read when the slot function returns,
  * which sets it for each seam; 0 at the start of a stream. The deadline does not count it. */
 extern uint32_t esp_sdr_tx_stream_extra;
+/* The bank of slot 0, for the streams from now on (0 unless set). */
+extern uint32_t esp_sdr_tx_stream_first;
 
 /* Stream the banks of an open TX session from slot 0 (bank 0, pre-filled; fn decides the rest), its first sample
  * at target_cycle (> ESP_SDR_TX_STREAM_LEAD_US ahead, else -ETIME), until fn returns ESP_SDR_TX_SLOT_STOP; stats

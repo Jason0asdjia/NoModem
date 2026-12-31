@@ -8,7 +8,9 @@
  * other traffic (nothing is forwarded), text messages (TS 24.301 5.6.3), detach, tracking area update and the connection's
  * release; a phone that was here comes back with a Service Request.
  * MAC PDUs in, MAC PDUs out; one DL SDU at a time, cut into AMD PDUs that fit the block. Integrity is always
- * EIA2 after the security mode step. Caller-owned state, no heap, no log, no radio, no clock. */
+ * EIA2 after the security mode step. Caller-owned state, no heap, no log, no radio, no clock.
+ * In an NB-IoT cell (net->nb, TS 24.301's control plane CIoT EPS optimisation) there is less of it: one bearer, SRB1bis, without PDCP;
+ * no RRC security, no reconfiguration; IP packets come and go inside NAS messages (ESM DATA TRANSPORT). */
 
 #include "tower_core.h"
 #include "s3_lte_dl.h"
@@ -38,6 +40,7 @@ struct tower_net {
 	uint8_t tmsi[4];	/* ... and so for the GUTI, which names the card when it comes back */
 	uint8_t t3412;		/* GPRS timer octet (TS 24.008 10.5.7.3); 0xe0: no periodic update */
 	bool cipher;		/* EEA2 when the UE has it, else EEA0 */
+	bool nb;		/* NB-IoT */
 	const char *apn;	/* For a UE that names none; length-prefixed labels, "\3lab" (at most 32 bytes) */
 	const char *host;	/* The one name DNS resolves, to ip: "\5tower\3lab" */
 	struct tower_ue *ues;	/* One a card; NULL: nothing is kept, an idle phone attaches anew, no text goes down */
@@ -58,15 +61,15 @@ enum tower_attach_state {
 enum {
 	TOWER_DRB_LCID = 3, TOWER_EBI = 5,
 #ifdef TOWER_HOST	/* Internet through the PC (tower_host.h): whole packets of its MTU, which the phone is told */
-	TOWER_SDU_BYTES = TOWER_HOST_MTU + 2,
+	TOWER_SDU_BYTES = S3_LTE_RLC_SDU_BYTES, TOWER_IP_BYTES = TOWER_HOST_MTU,	/* ... and the largest packet in it */
 	TOWER_QUEUE_BYTES = TOWER_HOST_MTU + 2 + 448,
 #else
-	TOWER_SDU_BYTES = 256,	/* PDCP PDU, each way (ping -s up to 226) */
+	TOWER_SDU_BYTES = 256, TOWER_IP_BYTES = 254,	/* PDCP PDU, each way (ping -s up to 226) */
 	TOWER_QUEUE_BYTES = 448,	/* IP packets that wait for the downlink: five pings, which come together at a burst's end */
 #endif
 	TOWER_TX_PDUS = 16,	/* AMD PDUs of one SDU */
 	TOWER_UL_BYTES = 173,	/* The largest uplink block granted (TBS 1384) */
-	TOWER_PAGES = 20, TOWER_PAGING_CYCLE = 32,	/* Pages for one text; frames, SIB2's (and nB = T: subframe 9) */
+	TOWER_PAGES = 20, TOWER_PAGING_CYCLE = 32, TOWER_NB_PAGING_CYCLE = 128,	/* Pages for one text; frames, SIB2's (and nB = T: subframe 9) */
 	TOWER_REFUSAL_BYTES = 160,	/* ... and no refusal joins when more than this would wait: three RSTs */
 };
 
@@ -92,6 +95,7 @@ struct tower_link {
 	uint8_t ksi;
 	bool combined, sms_only, esm_info, nas_on;
 	bool texting;			/* The card's text is out; again only in the next connection */
+	uint16_t pong;			/* The number of the last ping that the phone answered */
 	uint8_t apn[33];		/* Length, labels: the UE's or net's */
 	uint8_t kasme[32], k_int[16], k_enc[16];	/* K_ASME goes once K_eNB is used */
 	uint32_t nas_dl, nas_ul;	/* Next NAS COUNTs */
@@ -136,7 +140,7 @@ int tower_attach_initial(struct tower_link *t, const struct tower_sub *subs, uns
 int tower_attach_begin(struct tower_link *t, const uint8_t *req, size_t size, const struct tower_av *av);
 
 /* A Service Request that the keys of one of count cards prove: the RRC Security Mode Command is queued, the phone gets its bearer
- * back. False: anything else; tower_attach_initial() has the answer. */
+ * back. NB-IoT: a Control Plane Service Request, and what it brings along, data or a text, is taken; it is accepted. False: anything else; tower_attach_initial() has the answer. */
 bool tower_attach_service(struct tower_link *t, unsigned count, const uint8_t *nas, size_t size);
 
 /* A text message of the tower's console to a card's number: it waits in the card's box (size 0 again: the phone has it).
@@ -148,6 +152,9 @@ bool tower_text_waits(const struct tower_net *net, int but);
  * To be asked for each frame once, while no phone is connected. */
 enum { TOWER_PAGE_BYTES = 7 };
 int tower_page(const struct tower_net *net, const struct tower_sub *subs, unsigned count, uint32_t frame, uint8_t out[TOWER_PAGE_BYTES]);
+
+/* A ping of size bytes to an attached phone, for which nothing else waits; link->pong tells the answer. */
+bool tower_attach_ping(struct tower_link *t, uint16_t number, size_t size);
 
 /* Attach Reject, then the release. */
 void tower_attach_reject(struct tower_link *t, uint8_t cause);
@@ -169,5 +176,7 @@ bool tower_attach_retry(struct tower_link *t);
 
 /* An IPv4 packet of card who's phone becomes its answer in place (ping, DNS, a refusal). Returns its size, 0 for none. The 5G cell uses it too. */
 size_t tower_answer_ip(const struct tower_net *net, unsigned who, uint8_t *ip, size_t size, size_t capacity);
+/* The packets it was given, and those of them that it dropped: no plain IPv4 packet, a wrong checksum, not from the phone's address or to many. hops: the last one's. */
+extern struct tower_ip_count { uint32_t all, odd, sum, address; uint8_t hops; } tower_ip_count;
 
 #endif

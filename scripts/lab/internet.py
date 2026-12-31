@@ -33,6 +33,7 @@ answers = []                            # packets for the phones outside of TCP 
 out = queue.SimpleQueue()               # what the board gets next
 uplink = 0                              # bytes a second from a phone, if that is little (umts_two.py): then its connections share it; 0: no limit
 evenly = itertools.cycle((0, 1))
+heard, refused = 0, {}                   # packets from the phones; those that go nowhere, by reason
 lag, turns = 0.0, 0                     # how long the last answer to new room took; how often there was some
 asked, mtu = None, 0                    # when the board asked for a packet, None: it has its answer; the largest one
 
@@ -233,9 +234,12 @@ def ping(phone, host, echo):
 def from_phone(packet):
     """Under the lock: one packet. (The cell has checked that the source address is the phone's own.)"""
     proto, phone, host, body = packet[9], packet[12:16], packet[16:20], packet[20:]
-    if packet[0] != 0x45 or packet[6] & 0x3f or packet[7] or host[0] in (0, 127) or host[0] >= 224 or packet[8] & 63:
-        return    # a fragment, this computer's 127.x, multicast; not the phone's own (64 hops left) but forwarded by it:
-                  # with USB tethering on, this computer's own traffic, which would come back here in a circle
+    # Not the phone's own but forwarded by it is what has lost a hop (of 64, 128 or 255, as systems send it): with USB tethering on, this
+    # computer's own traffic, which would come back here in a circle.
+    why = 'options' if packet[0] != 0x45 else 'fragment' if packet[6] & 0x3f or packet[7] else 'address' if host[0] in (0, 127) or host[0] >= 224 else f'{packet[8]} hops left' if packet[8] in (63, 127, 254) else ''
+    if why:
+        refused[why] = refused.get(why, 0) + 1
+        return
     port, to = struct.unpack('!HH', body[:4])
     key = proto, phone, port, host, to
     if proto == ICMP and body[0] == 8: thread(ping, phone, host, body)
@@ -265,7 +269,7 @@ def clock():
                 if flow.sent and time.monotonic() - flow.sent_at > 3:        # not acknowledged: all of it again,
                     flow.sent, flow.tries = 0, flow.tries + 1                # 20 times, then the phone is gone
                     if flow.tries > 20: flow.close(RST | ACK)
-        if n % 50 == 0: print(f'internet: {len(tcps)} TCP connections, {len(udps)} UDP', flush=True)
+        if n % 50 == 0: print(f'internet: {len(tcps)} TCP connections, {len(udps)} UDP, {heard} packets' + ''.join(f', {n} refused: {why}' for why, n in refused.items()), flush=True)
 
 
 def typed():
@@ -280,7 +284,7 @@ def write():
 
 def listen():
     """Reads the port for ever. The console's other lines are printed."""
-    global asked, mtu
+    global asked, mtu, heard
     text = packet = b''
     while True:
         *lines, text = (text + board.read(max(board.in_waiting, 1))).split(b'\n')
@@ -293,8 +297,11 @@ def listen():
                 try:
                     packet = (packet if kind == b'ip-' else b'') + bytes.fromhex(line[3:].decode())
                     with lock:
-                        if len(packet) == packet[2] << 8 | packet[3]: from_phone(packet)
-                except (OSError, ValueError, IndexError, struct.error): pass   # no packet we understand, or no way there
+                        if len(packet) == packet[2] << 8 | packet[3]:
+                            heard += 1
+                            from_phone(packet)
+                except (OSError, ValueError, IndexError, struct.error) as why:   # no packet we understand, or no way there
+                    refused[type(why).__name__] = refused.get(type(why).__name__, 0) + 1
             else: print(line.decode('ascii', 'replace').strip(), flush=True)
 
 

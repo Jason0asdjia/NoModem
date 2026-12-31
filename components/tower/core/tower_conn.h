@@ -15,6 +15,10 @@ enum {
 	TOWER_CONN_COPIES = 3,	/* Frames a DL block is on air (blind repeats, combined by the UE): tower_conn_copies */
 	TOWER_CONN_GRANT_LEAD = 1,	/* Frames from the UE's SR, or its block with more to send, to its grant */
 	TOWER_CONN_POLL = 20,	/* Frames without the UE's answer before the last PDU goes again (t-PollRetransmit) */
+	/* The first message: in NB-IoT it can bring a whole packet */
+	TOWER_CONN_REQUEST = TOWER_SDU_BYTES - TOWER_IP_BYTES > 2 ? TOWER_SDU_BYTES : 255,
+	/* An NB-IoT cell's block (TBS 680); its time for both, for an answer takes 0.15 s and more; and it lets a quiet device rest after 20 s */
+	TOWER_CONN_NB_TBS = 85, TOWER_CONN_NB_POLL = 100, TOWER_CONN_NB_IDLE = 2000,
 	TOWER_CONN_POLL_DATA = 12,	/* ... once attached: a phone's STATUS is here within 9 to 11 */
 	TOWER_CONN_POLLS = 4,	/* ... so often, then the connection is given up (before ATTACH: auth, setup) */
 	TOWER_CONN_HOLD = 1000,	/* Attached: frames of silence tolerated before give-up, so a UE in a fade has time
@@ -52,7 +56,8 @@ struct tower_conn {
 	uint8_t k, failed, who;		/* Authentication Requests so far, MAC failures, subs[who] */
 	uint8_t polls, probes;		/* In a row: resends, probes without an answer */
 	bool request, more;		/* Owed: a new Authentication Request; the UE: more to send */
-	uint8_t req_size, req[255];	/* The Attach Request: a phone's is 90 to 170 bytes */
+	uint16_t req_size;
+	uint8_t req[TOWER_CONN_REQUEST];	/* The Attach Request: a phone's is 90 to 170 bytes */
 	struct tower_av av;
 	uint8_t bad_hdr, bad_m0, bad_m1, bad_len;	/* The refused NAS (outer header, inner 2 bytes, size): for the log */
 	uint8_t last_cause;	/* This connection's last Authentication Failure, 0 none: for the log */
@@ -98,6 +103,8 @@ int tower_conn_dl(struct tower_conn *c, uint32_t frame, uint8_t *mac);
  * the poll again after TOWER_CONN_POLL_DATA frames) and three copies of each would triple a ping's way down. */
 /* The block asks for the phone's STATUS: a data PDU with the poll bit, behind the length of one or two bytes. */
 static inline bool tower_conn_polls(const uint8_t *mac) { return (mac[mac[1] & 0x80U ? 4 : 3] & 0xa0U) == 0xa0U; }
+/* A decoded Msg3 of NB-IoT (11 bytes): the volume and power report stands before the request. */
+int tower_conn_nb_msg3(const uint8_t *mac, size_t size, uint16_t rnti);
 static inline unsigned tower_conn_copies(const uint8_t *mac) { return (mac[0] & 0x1fU) == TOWER_DRB_LCID ? 1U : TOWER_CONN_COPIES; }
 
 /* The frame for an uplink grant wanted at frame at, the last one having been in frame last: on another UL HARQ process

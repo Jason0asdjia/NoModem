@@ -302,7 +302,7 @@ int esp_sdr_tx_fire_frame(const size_t counts[3], uint32_t target_cycle)
 	return fire_frame_exact(counts, target_cycle);
 }
 
-uint32_t esp_sdr_tx_stream_extra;
+uint32_t esp_sdr_tx_stream_extra, esp_sdr_tx_stream_first;
 
 /* The stream: fire_frame_exact's seams, slot after slot, bank 2 seaming back into bank 0 through the same
  * staged_rearm, so every seam is the same ESP_SDR_SEAM_CYCLES hole. A silent slot (skipped or late) waits for
@@ -332,7 +332,7 @@ static int fire_stream_exact(const size_t counts[3], uint32_t target_cycle, esp_
 	}
 	if ((int32_t)(target_cycle - pre - sdr_cycles32()) <= 0) return -ETIME;
 	for (uint32_t k = 0;; k++) {
-		const uint32_t i = k % 3U, arm = t - guard;
+		const uint32_t i = (k + esp_sdr_tx_stream_first) % 3U, arm = t - guard;
 		bool on_time = (int32_t)(arm - pre - sdr_cycles32()) > 0;
 
 		if (next == ESP_SDR_TX_SLOT_PLAY && on_time) {

@@ -15,5 +15,8 @@ into an AGPL-3.0 program. Outside this folder, `components/common/esp_sdr` stays
 `components/common/lte_phy`, `components/modem/lte20` and `components/tower/enb` that carry srsRAN's copyright line are derived from
 [srsRAN 4G](https://github.com/srsran/srsRAN_4G) (AGPL-3.0, the top-level `LICENSE`).
 
+DECT NR+ is tested against [DECT-NR-Plus-SDR](https://github.com/maximpenner/DECT-NR-Plus-SDR) by Maxim Penner (AGPL-3.0). None of its
+code is in this repository; `components/common/dect/host/judge.cc` uses its headers and library on a PC.
+
 The photo `docs/img/devkitc-1.jpg` (ESP32-S3-DevKitC-1) is from Espressif's
 [esp-dev-kits](https://github.com/espressif/esp-dev-kits) documentation (Apache-2.0), cropped and resized.

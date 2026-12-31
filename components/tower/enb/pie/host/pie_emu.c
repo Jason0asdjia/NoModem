@@ -19,7 +19,8 @@ enum op {
 	ZEROACCX, VMULASACCX, SRSACCX, MULL, CLAMPS, S8I,
 	L16UI, SRLI, VCMPEQ16, CMUL16, CMULLD, CMULST, VMULLD, VSUBSST, VLDL64, VLDH64, VUNZIP32,
 	J, ADDMI, BBCI, BNEI, R2BF, R2BFST, FCMULLD, FCMULST, WURWIDTH, BITREV, STXQ32, SSR, VMAXLD,
-	SRC, VADDS8, VMULU16, SRCQ, WURSARB, L8UI, VCMPGT16, VADDSST, VSUBSLD, VMULASACCXLD, VLDBC16	/* 3G: gen_dl20.py, gen_k9.py */
+	SRC, VADDS8, VMULU16, SRCQ, WURSARB, L8UI, VCMPGT16, VADDSST, VSUBSLD, VMULASACCXLD, VLDBC16,	/* 3G: gen_dl20.py, gen_k9.py */
+	VSMULASLD	/* NB-IoT: nb_pie.S */
 };
 
 static const struct { const char *m; enum op op; } mn[] = {
@@ -45,7 +46,7 @@ static const struct { const char *m; enum op op; } mn[] = {
 	{"ee.fft.cmul.s16.ld.xp", FCMULLD}, {"ee.fft.cmul.s16.st.xp", FCMULST},
 	{"wur.fft_bit_width", WURWIDTH}, {"ee.bitrev", BITREV}, {"ee.stxq.32", STXQ32}, {"ssr", SSR}, {"nop", NOPS}, {"ee.vmax.s16.ld.incp", VMAXLD},
 	{"src", SRC}, {"ee.vadds.s8", VADDS8}, {"ee.vmul.u16", VMULU16}, {"ee.src.q", SRCQ}, {"wur.sar_byte", WURSARB}, {"l8ui", L8UI}, {"ee.vcmp.gt.s16", VCMPGT16},
-	{"ee.vadds.s16.st.incp", VADDSST}, {"ee.vsubs.s16.ld.incp", VSUBSLD}, {"ee.vmulas.s16.accx.ld.ip", VMULASACCXLD}, {"ee.vldbc.16", VLDBC16},
+	{"ee.vadds.s16.st.incp", VADDSST}, {"ee.vsubs.s16.ld.incp", VSUBSLD}, {"ee.vmulas.s16.accx.ld.ip", VMULASACCXLD}, {"ee.vldbc.16", VLDBC16}, {"ee.vsmulas.s16.qacc.ld.incp", VSMULASLD},
 };
 
 struct insn {
@@ -431,6 +432,13 @@ void pie_emu_call(const char *name, uint32_t arg)
 		case VLDBC16:
 			for (int i = 0; i < 8; i++) memcpy(q[v[0]].b + 2 * i, mem(ar[v[1]] & ~1U), 2);
 			break;
+		case VSMULASLD: {	/* q loaded, address, x, y, which lane of y */
+			const int f = lane16(&q[v[3]], (int)v[4]);
+			for (int i = 0; i < 8; i++) qacc[i] = sat40(qacc[i] + (int64_t)lane16(&q[v[2]], i) * f);
+			load128(&q[v[0]], ar[v[1]]);
+			ar[v[1]] += 16;
+			break;
+		}
 		case VMULASACCXLD:	/* q loaded, address, step, x, y */
 			for (int i = 0; i < 8; i++) accx += (int64_t)lane16(&q[v[3]], i) * lane16(&q[v[4]], i);
 			accx = sat40(accx);

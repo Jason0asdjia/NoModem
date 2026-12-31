@@ -70,6 +70,13 @@ both drift ./cell1 cable 0 "60:s 100 5 0 2 $card"
 said phone0.log 'ciphered (UEA1)' 'TEXT SENT' 'cell lost 0,'
 [ "$(grep -c ONLINE phone0.log)" = 1 ] || fail "phone0.log: not the same link"
 
+echo "=== the cell's crystal goes away by 0.15 ppm a second: its carrier and its clock follow, the phone stays"
+RUN_S=40; other() { PAUSE=30000 ./phone cable 1 "200:a 39" "35000:t 15550100 Awake" > phone4.log 2>&1; }
+export DRIFT=-.15 WARM=.4; both warm ./cell1 cable 0 "60:s 100 5 0 2 $card"; unset DRIFT WARM
+said phone4.log 'ciphered (UEA1)' 'TEXT SENT' 'cell lost 0,'
+[ "$(grep -c ONLINE phone4.log)" = 1 ] || fail "phone4.log: not the same link"
+grep "true time" warm.log | sed 's/^/  /'; awk '/true time/ && $6 < 5 { ok = 1 } END { exit !ok }' warm.log || fail "warm.log: the clock does not follow"
+
 echo "=== on two boards, with the large blocks, the cable open for 3 s: the link goes on"
 three() { f=$1; shift; export BOARDS=3; rm -f cable; PPM=2 "$@" > "$f.log" 2>&1 & PPM=-3 ./ear$o cable 2 > ear$o.log 2>&1 & ./cell$c cable 0 "60:s 100 5 0 3 $card" > cell$c.log 2>&1 & wait; unset BOARDS; }
 RUN_S=17; o=; c=0; three phone2 env FADE=8000:11000 PAUSE=500 ./phone cable 1 "200:a 16"

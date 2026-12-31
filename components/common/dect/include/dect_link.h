@@ -9,6 +9,7 @@
 struct dect_link {
 	struct dect_mac mac;
 	int32_t khz, ppb;		/* the channel; the crystal's correction in force (dect_air_start()) */
+	volatile int32_t wanted;	/* the same by now: set while it runs, the fixed side tunes to it (the portable one follows its partner) */
 	float residual_hz;		/* the LO above the channel */
 	void *work;			/* DECT_WORK */
 	int16_t *room;			/* twice DECT_ROOM */

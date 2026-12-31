@@ -45,7 +45,7 @@ int nb_sib1(const struct nb_cell *c, uint32_t frame, uint8_t *b)
 	nb_put(&p, c->tac, 16), nb_put(&p, c->id, 28);
 	nb_put(&p, !c->barred, 1);
 	nb_put(&p, 0, 1);
-	nb_put(&p, 70 - 50, 6);			/* from -100 dBm on: a device that hears only what leaks stays away */
+	nb_put(&p, 70 - 58, 6);			/* from -116 dBm on, about 10 dB over a device's own noise: a device that measures less does not stay, however well it reads */
 	nb_put(&p, 0, 5);
 	nb_put(&p, 30 + 10, 6);			/* ... and is too weak to reach the cell: p-Max 10 dBm */
 	nb_put(&p, 0, 8);			/* band 1 */
@@ -63,7 +63,8 @@ int nb_sib2(const struct nb_cell *c, uint8_t *b)
 		/* rach-ConfigCommon: 10 preambles, 6 dB more each, aimed at -90 dBm; an answer within 10 search spaces, a winner within 64 */
 		{0, 1 + 1}, {6, 4}, {3, 2}, {15, 4}, {0, 2}, {7, 3}, {7, 3},
 		{1, 2},					/* changes at every 32 paging cycles: 40.96 s */
-		{0, 2}, {2, 4}, {0, 4},			/* paging: every 1.28 s, a frame of its own for each device, one repetition */
+		{0, 2}, {3, 4}, {0, 4},			/* paging: every 1.28 s, in one of the even frames, one repetition: the silences for the knocks begin in odd ones, and a device
+							 * at rest looks for its cell at this moment only */
 		/* nprach-Config: format 0; every 320 ms, 16 ms after it: it hits one MIB, no NPSS and no NSSS; tones 0 to 11, all for a Msg3 of one tone; 10 preambles,
 		 * each once; the answer's search space: one subframe in 16 */
 		{0, 1 + 1 + 2}, {4, 3}, {1, 3}, {0, 3}, {0, 2}, {3, 2}, {6, 3}, {0, 3}, {0, 4}, {4, 3}, {0, 2},
@@ -158,13 +159,15 @@ static void secondary(const struct nb_cell *c, uint32_t frame, struct nb_tone s[
 	}
 }
 
+/* SIB1's 16 repetitions stand in subframe 4 of the even frames, or of the odd ones in a cell with an odd number (36.213 table 16.4.1.3-4). */
+static uint32_t odd;
 void nb_dl_init(struct nb_cell *c)
 {
 	uint8_t b[NB_SI_BITS / 8] = {0};
 	float r[2 * 111];
 	(void)nb_sib2(c, b);
 	nb_dl_block(b, NB_SI_BITS, c->si);
-	c->si_at = 8;
+	c->si_at = 8, odd = c->pci % 2U;
 	for (int ns = 0; ns < 20; ns++)
 		for (int i = 0; i < 2; i++) {
 			srsran_sequence_state_t q;
@@ -178,8 +181,8 @@ bool nb_dl_free(uint32_t n)
 {
 	const uint32_t sf = n % 10U, frame = n / 10U, si = frame % EVERY % AGAIN + (frame % EVERY >= 2 * AGAIN ? 2 : 0);
 	const bool even = frame % 2U == 0;
-	if (sf == 0 || sf == 5 || (even && (sf == 4 || sf == 9))) return false;
-	return !(si == 0 || (si == 1 && sf < 3));	/* its 8 subframes: 6 of an even frame, 2 of the next */
+	if (sf == 0 || sf == 5 || (sf == 4 && frame % 2U == odd) || (even && sf == 9)) return false;
+	return !(si == 0 || (si == 1 && sf < 3 - odd));	/* its 8 subframes: 6 or 7 of an even frame, the rest of the next */
 }
 
 bool nb_dl_subframe(struct nb_cell *c, uint32_t n, struct nb_tone s[NB_SYMBOLS][NB_TONES])
@@ -206,13 +209,13 @@ bool nb_dl_subframe(struct nb_cell *c, uint32_t n, struct nb_tone s[NB_SYMBOLS][
 			s[l][k] = (struct nb_tone){R2 * r[0], R2 * r[1]};
 		}
 	if (sf == 0) return qpsk(c, s, c->mib, 150, 200 * (int)(frame % 64U / 8U), id, (id + 1U) * (sfn % 8U + 1U) * (sfn % 8U + 1U) * (sfn % 8U + 1U) * 512U + id), false;
-	if (sf == 4 && even) {
-		if (frame % 4096U == 0) {
+	if (sf == 4 && frame % 2U == odd) {
+		if (frame % 4096U == odd) {
 			uint8_t b[NB_SIB1_BITS / 8] = {0};
 			(void)nb_sib1(c, frame, b);
 			nb_dl_block(b, NB_SIB1_BITS, c->sib1);
 		}
-		return qpsk(c, s, c->sib1, sizeof(c->sib1), 2 * RES * (int)(frame % 16U / 2U), BCCH(frame & ~15U), 0), false;
+		return qpsk(c, s, c->sib1, sizeof(c->sib1), 2 * RES * (int)(frame % 16U / 2U), BCCH((frame & ~15U) + odd), 0), false;
 	}
 	if (c->si_at < 8) return qpsk(c, s, c->si, sizeof(c->si), 2 * RES * c->si_at++, BCCH((uint32_t)c->si_from), 0), false;
 	return true;

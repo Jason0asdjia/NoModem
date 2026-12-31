@@ -53,11 +53,11 @@ TBS = [[int(x) for x in r.split()] for r in '''16 32 56 88 120 152 208 256|24 56
 NSF, NRU = [1, 2, 3, 4, 5, 6, 8, 10], [1, 2, 3, 4, 5, 6, 8, 10]
 def valid(n):           # an NB-IoT downlink subframe that carries no system information, from what SIB1 says
     f, s = divmod(n, 10)
-    if s in (0, 5) or (f % 2 == 0 and s in (4, 9)): return False
+    if s in (0, 5) or s == 4 and f % 2 == PCI % 2 or s == 9 and f % 2 == 0: return False
     for start in (f - f % 64, f - f % 64 + 8):
         left, m = 8, start * 10
         while left:
-            if not (m % 10 in (0, 5) or (m // 10 % 2 == 0 and m % 10 in (4, 9))):
+            if not (m % 10 in (0, 5) or m % 10 == 4 and m // 10 % 2 == PCI % 2 or m % 10 == 9 and m // 10 % 2 == 0):
                 if m == n: return False
                 left -= 1
             m += 1
@@ -71,7 +71,7 @@ class Phone:
     def __init__(p):
         p.busy, p.sends, p.rnti, p.ra, p.tc, p.want, p.plan, p.log = 0, [], 0, None, 0, True, {}, []
         p.tx, p.tx_sn, p.rx_sn, p.part, p.status, p.sdu = [], 0, 0, b'', False, None; p.early = {}
-        p.sqn = 1 << 20; p.over, p.call, p.text, p.taken, p.ksi = 0, None, None, False, 7; p.polled = 0; p.kasme = p.new = None; p.up = p.down = 0; p.state, p.replies, p.ndi, p.unacked = 'off', [], None, []
+        p.sqn = 1 << 20; p.old = None; p.anew = False; p.over, p.call, p.text, p.taken, p.ksi = 0, None, None, False, 7; p.polled = 0; p.kasme = p.new = None; p.up = p.down = 0; p.state, p.replies, p.ndi, p.unacked = 'off', [], None, []
     def say(p, n, what): p.log.append((n, what)); print('%7.3f s  %s' % (n / 1000, what))
 
     def data(p, m):
@@ -89,6 +89,7 @@ class Phone:
             if m[0] >> 4 in (3,):
                 alg = m[6 + 2]; p.kenc, p.kint = kdf(p.new, 0x15, b'\x01', bytes([alg >> 4]))[16:], kdf(p.new, 0x15, b'\x02', bytes([alg & 7]))[16:]; p.kasme, p.up, p.down = p.new, 0, 0
             assert eia2(p.kint, p.down, 1, m[5:]) == m[1:5] and m[5] == p.down & 255, 'NAS MAC'
+            if p.old: p.kasme, p.kenc, p.kint, p.up, p.down, p.ksi = p.old; p.old = None; p.state = 'attached'; p.over = n + 1; return      # gone after the Command
             plain = m[6:] if m[0] >> 4 in (1, 3) else eea2(p.kenc, p.down, 1, m[6:]); p.down += 1; m = plain
         if m[:2] == b'\x07\x52':
             rand, autn = m[3:19], m[20:36]; o = f2345(rand, 0, 1); sqn = xor(autn, o[:6]); assert f1(rand, sqn, autn[6:8])[:8] == autn[8:], 'AUTN'
@@ -104,6 +105,7 @@ class Phone:
             i = esm.index(b'\x05\x01', 6); p.ip = esm[i + 2:i + 6]; assert m[2] == 1 and b'\x64\x01\x80' in m and m[-1] == 0xf2
             p.say(n, 'Attach Accept (%d bytes): address %d.x.%d.%d, texts, control plane' % (len(m), p.ip[0], *p.ip[2:])); p.state = 'attached'
             p.send(p.nas(b'\x07\x43\x00\x03\x52\x00\xc2'))
+        elif m[:2] == b'\x07\x4b': assert m[2] == 9; p.say(n, 'the area update is refused: not known here'); p.state = 'off'; p.anew = True
         elif m[:2] == b'\x07\x4f': assert m[2:] == b'\x57\x02\x20\x00'; p.say(n, 'Service Accept')
         elif m[:2] == b'\x07\x62':
             cp = m[3:3 + m[2]]
@@ -166,10 +168,10 @@ class Phone:
     def transmit(p, at, symbols, long, what): p.sends.append((at, symbols)); p.busy = at + long
     def hear(p, n, s, quiet):
         p.now = n
-        if p.over and n >= p.over: p.over = 0; p.rnti = 0; p.ra = None; p.early = {}; p.want = p.call is not None; p.tx, p.unacked, p.tx_sn, p.rx_sn, p.sdu, p.status = [], [], 0, 0, None, False
+        if p.over and n >= p.over: p.over = 0; p.rnti = 0; p.ra = None; p.early = {}; p.want = p.call is not None or p.anew; p.anew = False; p.tx, p.unacked, p.tx_sn, p.rx_sn, p.sdu, p.status = [], [], 0, 0, None, False
         if p.rnti == 0 and p.state == 'attached' and p.call is None and not p.plan and not quiet and n >= p.busy:        # it rests: its paging occasion (TS 36.304 7: subframe 9, or the next free one)
             f = n // 10 if n % 10 == 9 else n // 10 - 1
-            if f % 128 == 1010000000001 % 4096 % 128 and first(10 * f + 9) == n:
+            if f % 128 == 2 * (1010000000001 % 4096 % 64) and first(10 * f + 9) == n:
                 b = decode(qpsk(s, (n % 10 << 9) + PCI, 0), 31)
                 if crc(b[:15], 0x1021, 16) ^ int(''.join(map(str, b[15:])), 2) == 0xfffe:
                     page, isf, mcs, rep, _ = field(b, 1, 3, 4, 4, 3); assert page and not rep; data = [first(n + 5)]
@@ -241,7 +243,7 @@ def ping(p, seq, size):
     return h + body
 
 class Tone(C.Structure): _fields_ = [('re', C.c_float), ('im', C.c_float)]
-lib.test_begin(); p = Phone(); made, silences, tones = 0, {}, {}; store = (C.c_int16 * 20000)(); pings, end = 0, None
+lib.test_begin(1); p = Phone(); made, silences, tones = 0, {}, {}; store = (C.c_int16 * 20000)(); pings, end = 0, None
 def steps():        # what happens after the sign-in and five pings, each from a rest
     yield 'five pings', lambda: True
     yield 'the cell lets go', lambda: p.rnti == 0 and not p.over
@@ -257,6 +259,11 @@ def steps():        # what happens after the sign-in and five pings, each from a
     number, letters = b'\x08\x81\x51\x55\x10\x00', 'Hi cell'; v = sum(ord(c) << 7 * i for i, c in enumerate(letters)).to_bytes(7, 'little')
     tp = b'\x01\x05' + number + b'\x00\x00' + bytes([len(letters)]) + v; rp = b'\x00\x07\x00\x05\x91\x51\x55\x00\x01' + bytes([len(tp)]) + tp; p.back(b'\x09\x01' + bytes([len(rp)]) + rp)
     yield 'its own text, from a rest', lambda: p.taken and 'Hi cell' in ''.join(heard)
+    yield 'it rests', lambda: p.rnti == 0 and not p.over
+    p.old = p.kasme, p.kenc, p.kint, p.up, p.down, p.ksi; p.state = 'off'; p.want = True
+    yield 'a new sign-in breaks off', lambda: p.old is None and p.rnti == 0
+    m = ping(p, 10, 40); p.back(b'\x52\x00\xeb' + struct.pack('>H', len(m)) + m); k = len(p.replies)
+    yield 'back with the old keys', lambda: len(p.replies) > k and p.replies[-1][28:] == m[28:]
     back = lambda m: p.replies and p.replies[-1][20:22] == m[22:24] and p.replies[-1][28:] == m[28:]
     p.send(p.nas(esm(udp(p, 5000, 53, b'\x12\x34\1\0\0\1\0\0\0\0\0\0\7example\3com\0\0\1\0\1', (10, 45, 0, 1)))))
     yield 'a name', lambda: p.replies[-1][28:32] == b'\x12\x34\x81\x80' and p.replies[-1][-4:] == bytes([192, 0, 2, 1])
@@ -267,6 +274,12 @@ def steps():        # what happens after the sign-in and five pings, each from a
     yield 'it rests', lambda: p.rnti == 0 and not p.over
     b = udp(p, 5000, 7, bytes(i & 255 for i in range(500))); p.back(esm(b))
     yield '528 bytes from a rest and back', lambda: back(b)
+    yield 'it rests', lambda: p.rnti == 0 and not p.over and air % 10240 == 0
+    global PCI; PCI = 3; lib.test_begin(2)       # the cell was off, and all is forgotten; an odd number has other free subframes; its new area makes the device report (24.301 5.5.3.2.2)
+    b = bytes([p.up & 255]) + b'\x07\x48' + bytes([p.ksi << 4]) + b'\x0b\xf6\x00\xf1\x10\x80\x01\x01\xc0\0\0\1' + b'\x5c\x12\x34'; p.up += 1; p.call = b'\x17' + eia2(p.kint, p.up - 1, 0, b) + b; p.want = True
+    yield 'the cell starts again, a new area: signed in anew', lambda: any('Attach Accept' in w and t > air - 3000 for t, w in p.log) and p.state == 'attached'
+    m = ping(p, 11, 40); p.send(p.nas(esm(m))); k = len(p.replies)
+    yield 'a ping', lambda: len(p.replies) > k and p.replies[-1][28:] == m[28:]
 esm = lambda m: b'\x52\x00\xeb' + struct.pack('>H', len(m)) + m
 count = lambda i: (C.c_uint32 * 11).in_dll(lib, 'nb_site_count')[i]
 # The PC: scripts/lab/internet.py itself behind the console's lines, only that all it reaches is a UDP echo and a web page in this process
@@ -323,7 +336,7 @@ for air in range(int(os.environ.get('MS', 120000))):
         w = phone.air(every if rng.random() >= LOSS else [], (b - 1.2) * 1e-3, -300, LATE, OFF, 20, 20 * 10 ** (NOISE / 20), rng)       # deaf for the first 0.3 ms
         e = Ear(C.cast(store, C.POINTER(C.c_int16)), 0, 10000, 0, 0, 0, 0); w = np.ascontiguousarray(w); lib.nb_ear_put(C.byref(e), w.ctypes.data_as(C.c_void_p), len(w)); lib.nb_ear_level(C.byref(e))
         x = Air(e.iq, e.n, 31.5 / 16 + 300, 4., 0., 0.); lib.test_heard(a, C.byref(x)); del silences[a]; p.sends = [t for t in p.sends if t[0] >= a + b]
-    if p.state == 'attached' and pings == 5 and len(p.replies) >= 5:
+    if pings == 5 and len(p.replies) >= 5:
         if todo is None: todo = steps(); step = next(todo); began = air
         if step[1]():
             story.append('%s %.1f s' % (step[0], (air - began) / 1e3)); began = air; step = next(todo, None)

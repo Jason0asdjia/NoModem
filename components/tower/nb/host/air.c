@@ -14,7 +14,7 @@ static float gauss(void) { return sqrtf(-2 * logf(((float)rand() + 1) / ((float)
 
 int main(int argc, char **argv)
 {
-	if (argc != 6) return 2;
+	if (argc < 6) return 2;
 	static struct nb_cell c = {.mcc = 1, .mnc = 1, .tac = 0x1234, .id = 0x1a2b301, .nrs_dbm = -9};
 	static float x[2][SF + 2 * REACH], taps[125][2 * REACH];
 	static uint32_t word[3][15000] __attribute__((aligned(16)));
@@ -24,6 +24,8 @@ int main(int argc, char **argv)
 	const int ms = atoi(argv[2]);
 	const double hz = atof(argv[4]), noise = 42 * pow(10, atof(argv[5]) / 20) * sqrt(128 / 2.0);
 	int top = 0;
+	double phase = 0;
+	const double turns = argc > 6 ? atof(argv[6]) * 1e-3 : 0;	/* the synthesizer is so many Hz too low: `hz` with it is what remains */
 	c.pci = (uint16_t)atoi(argv[3]);
 	nb_dl_init(&c), nb_wave_init();
 	for (int p = 0; p < 125; p++)		/* output m lies at 125 m / 6: its fraction p / 6 */
@@ -55,7 +57,7 @@ int main(int argc, char **argv)
 			nb_dl_send(&c, s, block, sizeof(block), n == to, (uint32_t)at, 0x1234);
 			if (n == to) at = -1;
 		}
-		nb_wave_make(&w, s);
+		nb_wave_make(&w, s, phase, turns), phase += turns, phase -= floor(phase);
 		for (int k = 0; k < NB_WAVE_BANKS; k++) {
 			nb_wave_bank(&w, k, word[k]);
 			for (int i = 0; i < NB_WAVE_COUNT(k); i++) {

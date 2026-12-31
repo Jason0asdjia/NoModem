@@ -263,6 +263,7 @@ size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity)
 	(void)ue;
 	return capacity < data_size ? 0 : server_next(ip);
 }
+bool tower_host_waits(const uint8_t ue[4]) { return (void)ue, false; }
 static void hold_up(void *arg, const uint8_t ip[4], const uint8_t dns[4])
 {
 	(void)arg; (void)ip; (void)dns;

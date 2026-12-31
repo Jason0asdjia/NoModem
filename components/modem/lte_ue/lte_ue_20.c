@@ -110,6 +110,7 @@ static struct {
 	uint32_t dl_aim;   /* a subframe to capture: a copy of a block whose DCI a control look saw */
 	uint32_t order_at; /* a PDCCH order for us seen (the eNB lost our timing) */
 	uint8_t dl_turns, w_phase;
+	uint32_t srb1_sf; /* until here all we sent on SRB1 was confirmed, or not asked for yet */
 	uint32_t poll_sf, open_sf; /* the last poll; when the cell last confirmed bearer data, or had it all */
 	uint32_t part_sf, part;    /* a packet down half here: since when it stands at this SN and byte */
 	uint16_t poll_acked;
@@ -1123,7 +1124,12 @@ static void session(struct rach_dl_state *dl)
 		link_start(sf);
 		status(dl, sf);
 		reply_watch(sf);
-		(void)s3_lte_srb1_tick(&a.tx, ms_of(sf), a.sr.t_poll_ms);
+		/* What we sent on SRB1 is not confirmed, a sign-in's last message too: asked for on and on, then the cell has lost it for good
+		 * (36.322 5.2.1, 36.331 5.3.11.3), however well the bearer runs. */
+		if (a.tx.submitted < a.tx.length || a.s1retx.polls == 0U || a.s1retx.polls == S3_LTE_RLC_CONFIRMED) a.srb1_sf = sf;
+		else if (sf > a.srb1_sf + stuck_ms) s3_softsim_udp()->holes++;
+		else if (a.s1retx.polls == S3_LTE_RLC_POLLS) a.s1retx.polls--;
+		(void)s3_lte_srb1_tick(&a.tx, ms_of(sf), a.s1retx.polls < S3_LTE_RLC_POLLS - 1U ? a.sr.t_poll_ms : MAX(a.sr.t_poll_ms, poll_ms));
 		struct s3_lte_srb1_tx *drb = a.up ? &s3_softsim_udp()->tx : NULL;
 		/* An SRB1 block the eNB asked for again keeps its HARQ process: no STATUS ahead of it. */
 		const bool hold = again_wanted(&a.tx) && sf < a.open_until;
@@ -1414,7 +1420,7 @@ static int sync20(void)
  * xtal_keep_ppb from the stored one, so the next boot starts there. */
 static void xtal_keep(void)
 {
-	enum { xtal_keep_ppb = 2000 };	/* the temperature moves it all the time */
+	enum { xtal_keep_ppb = 1000 };	/* from the stored one at this temperature */
 	int32_t stored;
 
 	if (!xtal_learned) return;

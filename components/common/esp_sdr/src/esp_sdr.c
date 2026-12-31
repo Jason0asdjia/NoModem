@@ -59,7 +59,7 @@ static bool pll_in_window(void)
 }
 
 /* Fast-lock: cache per frequency the RFPLL cap code (0x62:1, 0x62:2 bit 4) and SDM word (0x63:3/4/5) after a tune,
- * and restore them in ~us instead of the ~1.15 ms VCO cap search. Opt-in. */
+ * and restore them in ~us instead of the ~1.15 ms VCO cap search. The SDM word moves with the correction. Opt-in. */
 #define FL_NSLOT 4
 struct esp_sdr_fastlock {
 	uint8_t  on;
@@ -68,7 +68,7 @@ struct esp_sdr_fastlock {
 	uint16_t mhz[FL_NSLOT];
 	uint8_t  valid[FL_NSLOT];
 	uint8_t  r62[FL_NSLOT][16];
-	uint8_t  r63[FL_NSLOT][8];
+	uint32_t sdm[FL_NSLOT], word[FL_NSLOT];	/* 0x63:3/4/5, and the plan's word for it */
 };
 static struct esp_sdr_fastlock g_fl;
 
@@ -88,8 +88,8 @@ static int fl_slot(uint32_t mhz)
 	return -1;
 }
 
-/* Save the just-tuned RFPLL registers for mhz. */
-void esp_sdr_pll_prof_save(uint32_t mhz)
+/* Save the just-tuned RFPLL registers for mhz; word: the plan's. */
+static void esp_sdr_pll_prof_save(uint32_t mhz, uint32_t word)
 {
 	int s = fl_slot(mhz);
 	if (s < 0) {
@@ -98,24 +98,24 @@ void esp_sdr_pll_prof_save(uint32_t mhz)
 	}
 	regi2c_enter_critical();
 	for (int r = 0; r < 16; r++) g_fl.r62[s][r] = (uint8_t)rx_lo_read(0x62U, RX_LO_HOST, r);
-	for (int r = 0; r < 8; r++)  g_fl.r63[s][r] = (uint8_t)rx_lo_read(0x63U, RX_LO_HOST, r);
+	g_fl.sdm[s] = 0, g_fl.word[s] = word;
+	for (int r = 3; r < 6; r++) g_fl.sdm[s] = g_fl.sdm[s] << 8 | (uint8_t)rx_lo_read(0x63U, RX_LO_HOST, r);
 	regi2c_exit_critical();
 	g_fl.valid[s] = 1;
 }
 
 /* Write the cached cap + SDM back. 0 if applied, -1 if no profile. */
-int esp_sdr_pll_fast_restore(uint32_t mhz)
+static int esp_sdr_pll_fast_restore(uint32_t mhz, uint32_t word)
 {
 	int s = fl_slot(mhz);
 	if (s < 0 || !g_fl.valid[s]) return -1;
+	const uint32_t sdm = g_fl.sdm[s] + word - g_fl.word[s];
 	regi2c_enter_critical();
 	rx_lo_write(0x62U, RX_LO_HOST, 1U, g_fl.r62[s][1]);
 	rx_lo_write(0x62U, RX_LO_HOST, 2U, g_fl.r62[s][2]);
 	/* SDM word with its latch sequence (0x63:0 = 0x07 then 0x17) */
 	rx_lo_write(0x63U, RX_LO_HOST, 0U, 0x07U);
-	rx_lo_write(0x63U, RX_LO_HOST, 3U, g_fl.r63[s][3]);
-	rx_lo_write(0x63U, RX_LO_HOST, 4U, g_fl.r63[s][4]);
-	rx_lo_write(0x63U, RX_LO_HOST, 5U, g_fl.r63[s][5]);
+	for (unsigned r = 0; r < 3; r++) rx_lo_write(0x63U, RX_LO_HOST, 3U + r, (uint8_t)(sdm >> (16U - 8U * r)));
 	rx_lo_write(0x63U, RX_LO_HOST, 0U, 0x17U);
 	regi2c_exit_critical();
 	return 0;
@@ -144,17 +144,18 @@ void esp_sdr_tune(void)
 
 	lo_residual_hz = esp_sdr_pll_plan(esp_sdr_freq_mhz, esp_sdr_fofs_khz, esp_sdr_corr_ppb, &pll_khz, &khz);
 	rx_lo_plan_t plan = {pll_khz / 1000U, (int)(pll_khz % 1000U) + khz, esp_sdr_lo_divided()};
+	const uint32_t word = esp_sdr_pll_word(pll_khz + (uint32_t)khz);
 	bool channel = khz == 0 && esp_sdr_fofs_khz == 0 && is_channel(esp_sdr_freq_mhz);
 
 	regi2c_enter_critical();
 	rx_lo_select(false);
 	regi2c_exit_critical();
-	if (g_fl.on && esp_sdr_pll_fast_restore(esp_sdr_freq_mhz) == 0) {
+	if (g_fl.on && esp_sdr_pll_fast_restore(esp_sdr_freq_mhz, word) == 0) {
 	} else {
 		set_chanfreq(channel ? esp_sdr_freq_mhz : CAL_CHANNEL_MHZ, 0);
 		if (!channel) set_rf_freq_offset(0, plan.mhz, plan.offset_khz);
 		if (g_fl.on) {
-			esp_sdr_pll_prof_save(esp_sdr_freq_mhz);   /* cache for next time */
+			esp_sdr_pll_prof_save(esp_sdr_freq_mhz, word);   /* cache for next time */
 		}
 	}
 }
@@ -216,6 +217,18 @@ int esp_sdr_retune(void)
 	return 0;
 }
 
+/* After a tune by prepare(). A chip that has warmed up since leaves the VCO window of a fast-lock setting: it is searched anew at once,
+ * 1.2 ms more this time. 0 or -ERANGE: outside even so. */
+static int pll_check(void (*prepare)(void))
+{
+	const int s = g_fl.on ? fl_slot(esp_sdr_freq_mhz) : -1;
+	if (!pll_in_window() && s >= 0) {
+		g_fl.valid[s] = 0;
+		prepare();
+	}
+	return pll_in_window() ? 0 : -ERANGE;
+}
+
 int esp_sdr_set_freq(uint32_t mhz)
 {
 	int ret;
@@ -224,7 +237,7 @@ int esp_sdr_set_freq(uint32_t mhz)
 	sdr_mutex_lock(&esp_sdr_lock);
 	esp_sdr_freq_mhz = mhz;
 	ret = esp_sdr_retune();
-	if (ret == 0 && !pll_in_window()) ret = -ERANGE;
+	if (ret == 0) ret = pll_check(esp_sdr_rx_prepare);
 	sdr_mutex_unlock(&esp_sdr_lock);
 	return ret;
 }
@@ -247,10 +260,9 @@ int esp_sdr_tx_loop_begin_on(enum esp_sdr_rate rate, uint32_t mhz)
 	int ret = esp_sdr_dac_begin(rate);
 	if (ret != 0) {
 		esp_sdr_freq_mhz = previous_mhz;
-	} else if (!pll_in_window()) {
+	} else if ((ret = pll_check(esp_sdr_tx_prepare)) != 0) {
 		esp_sdr_freq_mhz = previous_mhz;
 		esp_sdr_dac_end();
-		ret = -ERANGE;
 	}
 	esp_sdr_turn_retune = previous_retune;
 	sdr_mutex_unlock(&esp_sdr_lock);
@@ -268,7 +280,7 @@ int esp_sdr_tx_loop_end_on(uint32_t mhz)
 	}
 	esp_sdr_tx_loop_end();
 	esp_sdr_turn_retune = previous_retune;
-	int ret = valid ? (pll_in_window() ? 0 : -ERANGE) : -EINVAL;
+	int ret = valid ? pll_check(esp_sdr_rx_prepare) : -EINVAL;
 	sdr_mutex_unlock(&esp_sdr_lock);
 	return ret;
 }
@@ -281,10 +293,12 @@ int esp_sdr_set_freq_corr_ppb(int32_t ppb)
 	sdr_mutex_lock(&esp_sdr_lock);
 	esp_sdr_corr_ppb = ppb;
 	ret = esp_sdr_ready ? esp_sdr_retune() : 0;
-	if (ret == 0 && esp_sdr_ready && !pll_in_window()) ret = -ERANGE;
+	if (ret == 0 && esp_sdr_ready) ret = pll_check(esp_sdr_rx_prepare);
 	sdr_mutex_unlock(&esp_sdr_lock);
 	return ret;
 }
+
+void esp_sdr_follow_ppb(int32_t ppb) { esp_sdr_corr_ppb = ppb; }
 
 int32_t esp_sdr_get_freq_corr_ppb(void)
 {

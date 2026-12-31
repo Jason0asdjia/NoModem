@@ -686,7 +686,7 @@ unsigned s3_lte_srb1_acked(struct s3_lte_srb1_tx *tx, const struct s3_lte_rlc_st
 	struct s3_lte_rlc_retx *r = tx->retx;
 	if (!status->nacks && status->ack_sn == tx->next_sequence && tx->submitted == tx->length) {
 		(void)s3_lte_srb1_delivered(tx);	/* All through: nothing to resend, no more polls */
-		if (r) r->queued = 0, r->polls = S3_LTE_RLC_POLLS;
+		if (r) r->queued = 0, r->polls = S3_LTE_RLC_CONFIRMED;
 	}
 	if (!r) return 0;	/* the first PDU keeps no record */
 	s3_lte_rlc_retx_status(r, status, delta);

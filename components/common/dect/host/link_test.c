@@ -2,7 +2,8 @@
 /* Both sides of a link in simulated time: two threads with clocks and carriers of their own, the words that go to one DAC come back from the other's converter.
  * link_test <seconds> [crystal difference, ppm] [its drift, ppm a minute] [SNR dB] [chip time, %] [second from which nothing passes for 4 s] [MCS]
  * [% of the packets spoiled on the way to the fixed side] [the same to the portable one]
- * [dB of the copy at 7/5 of the frequency that the fixed side hears]: what reading and building takes on the chip is charged. */
+ * [dB of the copy at 7/5 of the frequency that the fixed side hears]: what reading and building takes on the chip is charged.
+ * WARM=<ppm a minute>: the fixed side's crystal goes away, too, and it is told so every second (board_xtal_watch()). */
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -21,8 +22,8 @@ static const double tau = 6.283185307179586;
 static int mcs = 4, spoiled[2];
 static double copy;	/* its part of the signal */
 static uint32_t bytes[2];
-static double fc = 1890.432e6, snr = 25, cost = 1, drift, until, cut = 1e9;	/* s */
-struct side { double now /* true time */, ppm, corr, left, phase; uint64_t cycles; uint32_t bank[3][words_most], capture[words_most]; struct dect_link l; bool warm[8], other; uint32_t good, wrong, next, due; };
+static double fc = 1890.432e6, snr = 25, cost = 1, drift, warm, wander, until, cut = 1e9;	/* s; wander: the beacons beside their true times */
+struct side { double now /* true time */, rest /* of a cycle */, ppm, corr, left, phase; uint64_t cycles; uint32_t bank[3][words_most], capture[words_most]; struct dect_link l; bool warm[8], other; uint32_t good, wrong, next, due; };
 static struct side side[2];
 static _Thread_local struct side *me;
 static struct sent { int by, count, dice; double from, hz, lo; float *iq; } sent[kept];
@@ -30,10 +31,10 @@ static unsigned sends;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t moved = PTHREAD_COND_INITIALIZER;
 
-static double off(const struct side *s, double t) { return s == side ? 0 : (s->ppm + drift * t / 60) * 1e-6; }	/* the portable side's crystal runs high by this */
+static double off(const struct side *s, double t) { return s == side ? warm * t / 60 * 1e-6 : (s->ppm + drift * t / 60) * 1e-6; }	/* the portable side's crystal runs high by this */
 static double lo(const struct side *s, double t) { return fc * (off(s, t) - s->corr) + s->left; }	/* its LO above the channel, Hz */
-static void go(double t) { pthread_mutex_lock(&lock); if (t > me->now) me->cycles += (uint64_t)((t - me->now) * 240e6 * (1 + off(me, t))), me->now = t; pthread_cond_broadcast(&moved); pthread_mutex_unlock(&lock); }
-static double true_time(uint64_t cycles) { return me->now + (double)(int64_t)(cycles - me->cycles) / (240e6 * (1 + off(me, me->now))); }
+static void go(double t) { pthread_mutex_lock(&lock); if (t > me->now) me->rest += (t - me->now) * 240e6 * (1 + off(me, t)), me->cycles += (uint64_t)me->rest, me->rest -= floor(me->rest), me->now = t; pthread_cond_broadcast(&moved); pthread_mutex_unlock(&lock); }
+static double true_time(uint64_t cycles) { return me->now + ((double)(int64_t)(cycles - me->cycles) - me->rest) / (240e6 * (1 + off(me, me->now))); }
 /* The first use of a path, with nothing of it in the cache: 5 times as long. */
 static void spend(int path, double us);
 /* The PLL has steps: what they leave, by the driver's own arithmetic. */
@@ -58,6 +59,8 @@ int dect_air_send(int bank, int count, uint64_t at)
 	const double t = true_time(at);
 	if (t < me->now + 60e-6) return -ETIME;
 	go(t - 150e-6), spend(0, 36);	/* the turn */
+	static double first;
+	if (me == side && bank == 2) first = first ? first : t, wander = fmax(wander, fabs(remainder(t - first, 0.1)));
 	if (t < me->now + 10e-6) return -ETIME;
 	struct sent s = {.by = (int)(me - side), .lo = lo(me, t), .count = count, .dice = rand() % 100, .from = t, .hz = lo(me, t), .iq = malloc(8 * (size_t)count)};
 	for (int i = 0; i < count; i++) s.iq[2 * i] = (float)((int32_t)(me->bank[bank][i] << 22) >> 22), s.iq[2 * i + 1] = (float)((int32_t)(me->bank[bank][i] << 12) >> 22);
@@ -147,6 +150,8 @@ static void poll(struct dect_link *l)
 {
 	struct side *const s = me;
 	if (s->now > until) l->stop = true;
+	const double by_now = off(s, s->now) * 1e9;
+	if (s == side && fabs(by_now - l->wanted) >= 100) l->wanted = (int32_t)by_now;
 	if (!l->mac.linked || l->mac.waiting) return;
 	const uint32_t n = s->next++;
 	const int size = n % 50 ? dect_mac_room(&l->mac) : 200;	/* now and then one for many packets */
@@ -171,6 +176,7 @@ int main(int c, char **v)
 	until = c > 1 ? atof(v[1]) : 10;
 	side[1].ppm = c > 2 ? atof(v[2]) : 5, drift = c > 3 ? atof(v[3]) : 0, snr = c > 4 ? atof(v[4]) : 25, cost = c > 5 ? atof(v[5]) / 100 : 1, cut = c > 6 ? atof(v[6]) : 1e9;
 	if (c > 7) mcs = atoi(v[7]);
+	if (getenv("WARM")) warm = atof(getenv("WARM"));
 	for (int i = 0; i < 2 && c > 8 + i; i++) spoiled[i] = atoi(v[8 + i]);
 	if (c > 10) copy = pow(10, atof(v[10]) / 20);
 	side[1].now = 0.0123, side[1].cycles = 987654321;
@@ -187,6 +193,7 @@ int main(int c, char **v)
 		const uint32_t breaks = cut < until;
 		bad |= side[i].wrong || (i && l->n.links != 1 + breaks) || l->n.drops != breaks || side[i].good + 2 < side[1 - i].l.mac.n.done || l->mac.n.heard < (uint32_t)((copy ? 25 : spoiled[i] ? 25 : 44) * (100 - spoiled[i]) / 100. * (100 - spoiled[1 - i] / 4.) / 100 * (until - 2 - 8 * breaks)) || l->mac.n.beacons < (uint32_t)(i ? 9 * (until - 3 - 8 * breaks) : 9 * until);
 	}
+	printf("beacons at most %.1f us beside their time\n", 1e6 * wander), bad |= wander > 5e-6;
 	puts(bad ? "FAIL" : "PASS");
 	return bad;
 }

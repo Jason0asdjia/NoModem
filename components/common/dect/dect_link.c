@@ -2,6 +2,7 @@
 /* See dect_link.h. */
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dect_link.h"
@@ -142,6 +143,8 @@ void dect_link_fixed(struct dect_link *l)
 			P("dect: %08lx joins, %.1f dB, answer %s %lu subslots behind the request\n", (unsigned long)m->peer, (double)l->snr, sent ? "sent" : "TOO LATE", (unsigned long)((when - begins) / subslot));
 		}
 		if ((f + pair) % beacon_every == 0) m->sfn = (uint8_t)(f + pair), build(l, DECT_BEACON, 2);
+		else if (labs((long)(l->wanted - l->ppb)) >= 100 && dect_air_tune(l->wanted, &l->residual_hz) == 0)	/* the time stays */
+			l->t0 = at(l, f, 0), l->base = f, l->slip = l->ppb = l->wanted, l->n.tunes++;
 	}
 }
 

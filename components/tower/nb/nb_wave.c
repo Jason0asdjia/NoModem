@@ -40,13 +40,15 @@ void nb_wave_init(void)
 		}
 }
 
-void nb_wave_make(struct nb_wave *w, struct nb_tone s[NB_SYMBOLS][NB_TONES])
+void nb_wave_make(struct nb_wave *w, struct nb_tone s[NB_SYMBOLS][NB_TONES], double phase, double turns)
 {
-	for (int l = 0; l < NB_SYMBOLS; l++)
+	for (int l = 0; l < NB_SYMBOLS; l++) {
+		const double at = TAU * (phase + turns * (start(l) + 73) / 1920);	/* the symbol's middle: within it the phase stands */
+		const struct nb_tone z = {cosf((float)at), sinf((float)at)};
 		for (int t = 0; t < 6; t++) {
 			struct nb_tone a[2];
 			for (int k = 0; k < 2; k++) {	/* the tone above the middle and the one below */
-				const struct nb_tone x = s[l][k ? 5 - t : 6 + t], y = turn[l][k ? 5 - t : 6 + t];
+				const struct nb_tone v = s[l][k ? 5 - t : 6 + t], x = {v.re * z.re - v.im * z.im, v.re * z.im + v.im * z.re}, y = turn[l][k ? 5 - t : 6 + t];
 				a[k] = (struct nb_tone){x.re * y.re - x.im * y.im, x.re * y.im + x.im * y.re};
 			}
 			w->f[l][0][2 * t] = (int16_t)lrintf(a[0].re + a[1].re);
@@ -54,6 +56,7 @@ void nb_wave_make(struct nb_wave *w, struct nb_tone s[NB_SYMBOLS][NB_TONES])
 			w->f[l][1][2 * t] = (int16_t)lrintf(a[0].im + a[1].im);
 			w->f[l][1][2 * t + 1] = (int16_t)lrintf(a[0].re - a[1].re);
 		}
+	}
 }
 
 void nb_wave_bank(const struct nb_wave *w, int b, uint32_t *to)

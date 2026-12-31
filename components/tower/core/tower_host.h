@@ -29,6 +29,8 @@ enum { TOWER_HOST_MTU = S3_LTE_RLC_SDU_BYTES - TOWER_HOST_HEAD };
 bool tower_host_on(void);
 void tower_host_up(const uint8_t *ip, size_t size);
 size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity);
+/* While nobody is connected, for the pages: asks for a packet, too. Is one here for the phone with address ue? It waits on for it. */
+bool tower_host_waits(const uint8_t ue[4]);
 
 /* What the PC sends outside of these answers (a line typed at the console), byte by byte; NULL: dropped. */
 extern void (*tower_host_console)(uint8_t c);

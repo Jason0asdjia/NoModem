@@ -39,8 +39,7 @@ static int32_t mhz_to_khz(const char *s) { return (int32_t)lroundf(strtof(s, NUL
  * (cells drift a little). Flash is written here, with the radio idle. */
 static void calibrate(void)
 {
-	enum { tolerance_ppb = 1000 };
-	int32_t ppb, stored;
+	int32_t ppb;
 	int which;
 	if (scan_xtal_measure(g_cells, g_n, &ppb, &which) != 0) return;
 	if (labs(ppb) > SCAN_XTAL_MAX_PPB) {
@@ -48,17 +47,9 @@ static void calibrate(void)
 		  (long)ppb, SCAN_XTAL_MAX_PPB / 1000);
 		return;
 	}
-	const bool have = board_xtal_load(&stored) == 0;
-	const bool store = !have || labs(stored - ppb) > tolerance_ppb;
-	P("crystal: %ld ppb (cell at %ld.%ld MHz, PCI %d)", (long)ppb, (long)(g_cells[which].khz / 1000),
-	  (long)(g_cells[which].khz % 1000 / 100), g_cells[which].pci);
-	if (!store) {
-		P(", stored %ld ppb is within %d ppb: kept\n", (long)stored, tolerance_ppb);
-		ppb = stored;
-	} else {
-		g_stored = board_xtal_store(ppb) == 0;
-		P("%s\n", g_stored ? ", stored" : ", NOT stored (NVS error)");
-	}
+	g_stored = board_xtal_store(ppb) == 0;	/* a point of its curve over the temperature */
+	P("crystal: %ld ppb (cell at %ld.%ld MHz, PCI %d)%s\n", (long)ppb, (long)(g_cells[which].khz / 1000),
+	  (long)(g_cells[which].khz % 1000 / 100), g_cells[which].pci, g_stored ? ", stored" : ", NOT stored (NVS error)");
 	(void)esp_sdr_set_freq_corr_ppb(ppb);
 }
 
@@ -182,6 +173,7 @@ static void scan_task(void *arg)
 	g_stored = board_xtal_load(&ppb) == 0;
 	/* The decoders' 27 KB work arena first, while the internal heap is still in one piece. */
 	int rc = pusch_arena_init();
+	board_xtal_watch(ppb, NULL);	/* a measured value is stored for the crystal's temperature */
 	if (rc == 0) rc = esp_sdr_set_freq_corr_ppb(ppb);
 	if (rc == 0) rc = esp_sdr_init();
 	/* About 21 MHz wide: a 20 MHz cell passes. At 0 (69 MHz) carriers 16 and 32 MHz away fold onto the PBCH. */

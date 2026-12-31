@@ -27,7 +27,7 @@ int main(int argc, char **argv)
 	for (uint32_t n = 0; n < 12; n++) {
 		nb_dl_subframe(&c, n, s);
 		if (n == 11) for (int l = 0; l < NB_SYMBOLS; l++) for (int k = 0; k < NB_TONES; k++) s[l][k] = (struct nb_tone){1.3f, 0};	/* over the top */
-		nb_wave_make(&w, s);
+		nb_wave_make(&w, s, 0.1 * n, 0.2);
 		for (int k = 0; k < NB_WAVE_BANKS; k++) {
 			memset(a, 0x55, sizeof(a)), memset(b, 0x55, sizeof(b));
 			vector = false, nb_wave_bank(&w, k, a);

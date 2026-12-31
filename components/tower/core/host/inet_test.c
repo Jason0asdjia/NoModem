@@ -195,6 +195,23 @@ int main(void)
 	pump(40);
 	check(got_size == n, "... for a second, then the next one comes");
 	got_size = 0;
+	/* The same phone at rest: a packet for it is worth a page, one for nobody is not, and it still waits when the phone is back. */
+	uint8_t bits[TOWER_PAGE_BYTES];
+	struct tower_ue there[2] = {{.here = true}};
+	struct tower_net rests = *t.net;
+	unsigned pages = 0;
+	rests.ues = there;
+	pc(ip, 120);
+	for (unsigned f = 0; f < 320; f++, clock_ms += 10) pages += tower_page(&rests, &sub, 1, f, bits) >= 0;
+	check(!pages, "a packet for nobody: no page");
+	pc(big, n);
+	for (unsigned f = 0; f < 32 * 400; f++, clock_ms += 10) pages += tower_page(&rests, &sub, 1, f, bits) == 0;
+	check(pages == TOWER_PAGES, "a packet for a phone at rest: paged like for a text, not for ever");
+	there[0].pages = 0, pc(big, n), pages = 0;
+	for (unsigned f = 0; f < 320; f++, clock_ms += 10) pages += tower_page(&rests, &sub, 1, f, bits) == 0;
+	pump(40);
+	check(pages && got_size == n && !memcmp(got, big, n), "the phone comes back: it gets the packet");
+	got_size = 0;
 	for (int i = 0; i < 20; i++, clock_ms += 1001) pump(1);
 	up(ip, make_ping(ip, me, world, 56));
 	check(tower_host_on() && got_size == 0, "the PC silent for 20 s: a packet is dropped, not refused");

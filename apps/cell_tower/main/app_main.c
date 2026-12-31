@@ -56,17 +56,6 @@
  * the tower (enb_m4.h) for STREAM_SECONDS. */
 #define STREAM_SECONDS 1800U
 
-/* Parse 32 hex characters into 16 bytes. 0 or -1. */
-static int hex16(const char *s, uint8_t out[16])
-{
-	for (int i = 0; i < 16; i++) {
-		unsigned b;
-		if (sscanf(s + 2 * i, "%2x", &b) != 1) return -1;
-		out[i] = (uint8_t)b;
-	}
-	return 0;
-}
-
 static void tower_task(void *arg)
 {
 	(void)arg;
@@ -104,8 +93,8 @@ static void tower_task(void *arg)
 	 * way): piped in, never echoed or printed. RAM only, no NVS. Milenage AMF 0x8000, SQN starts at 32 (IND room;
 	 * the AUTS resync corrects a stale value). */
 	if (key == 'r') {
-		char line[200], imsi[20], kh[40], oh[40];
-		int sl = 0, used = 0, bad = 0;
+		char line[200];
+		int sl = 0, bad = 0;
 		for (int c, idle = 0; sl < (int)sizeof(line) - 1 && idle < 20;) {
 			c = sdr_console_getc();
 			if (c < 0) { vTaskDelay(pdMS_TO_TICKS(50)); idle++; continue; }
@@ -114,20 +103,8 @@ static void tower_task(void *arg)
 		}
 		line[sl] = 0;
 		const char *p = line;
-		for (; !bad && sscanf(p, "%19s %39s %39s%n", imsi, kh, oh, &used) == 3; p += used) {
-			memset(&sub, 0, sizeof(sub));
-			strncpy(sub.imsi, imsi, sizeof(sub.imsi) - 1);
-			sub.amf[0] = 0x80;
-			sub.sqn = 32;
-			bad = strlen(imsi) > 15 || strlen(kh) != 32 || strlen(oh) != 32 || hex16(kh, sub.key) || hex16(oh, sub.opc) ?
-				      -EINVAL : enb_m4_set_sub(&sub);
-			subs++;
-		}
-		if (!bad && p[strspn(p, " ")]) bad = -EINVAL, subs++;   /* a rest that is no card */
+		for (int got; !bad && (got = tower_card(&p, &sub, NULL)); subs++) bad = got < 0 ? got : enb_m4_set_sub(&sub);
 		wipe(line, sizeof(line));
-		wipe(imsi, sizeof(imsi));
-		wipe(kh, sizeof(kh));
-		wipe(oh, sizeof(oh));
 		wipe(&sub, sizeof(sub));
 		if (bad) {   /* the card's number, never its content */
 			sdr_console_printf("cell_tower: REFUSED: card %d %s. Nothing is transmitted.\n", subs,
@@ -172,6 +149,7 @@ static void tower_task(void *arg)
 	int ret = esp_sdr_init();
 	if (ret == 0) ret = esp_sdr_tx_set_lpf(0, 0);
 	if (ret == 0 && ppb != 0) ret = esp_sdr_set_freq_corr_ppb(ppb);
+	board_xtal_watch(ppb, esp_sdr_follow_ppb);
 	if (ret == 0) ret = enb_m4_init(TOWER_DL_MHZ, M4_UL_MHZ, M4_RX_GAIN);
 	if (ret != 0) {
 		sdr_console_printf("cell_tower: radio start failed (%d, heap_int_free=%u largest=%u)\n", ret,

@@ -59,20 +59,14 @@ static bool unhex(const char *p, uint8_t *to, size_t size)
 
 static void text_in(void *context, unsigned who, const char *to, const char *text) { (void)context, P("text: from phone %u to %s: %s\n", who, to, text); }
 
-int umts_cell_cards(char *p)
+int umts_cell_cards(char *line)
 {
-	char imsi[20], k[40], opc[40];
-	int n = 0, used;
+	const char *p = line;
+	int n = 0, rc;
 	wipe(subs, sizeof(subs));
-	for (; sscanf(p, "%19s %39s %39s%n", imsi, k, opc, &used) == 3; p += used, n++) {
-		if (n == cards || strlen(imsi) != 15 || strspn(imsi, "0123456789") != 15 || (n && strncmp(imsi, subs[0].card.imsi, 5)) || !unhex(k, subs[n].card.key, 16) || !unhex(opc, subs[n].card.opc, 16) ||
-		    tower_plmn(imsi, net.plmn)) break;
-		memcpy(subs[n].card.imsi, imsi, 16);
-		subs[n].card.amf[0] = 0x80, subs[n].card.sqn = 32;
-	}
-	while (*p == ' ') p++;
-	if (*p) n = -1, wipe(subs, sizeof(subs));
-	wipe(imsi, sizeof(imsi)), wipe(k, sizeof(k)), wipe(opc, sizeof(opc));
+	while ((rc = tower_card(&p, n < cards ? &subs[n].card : NULL, n ? subs[0].card.imsi : NULL)) > 0) n++;
+	if (rc) n = -1, wipe(subs, sizeof(subs));
+	else if (n) (void)tower_plmn(subs[0].card.imsi, net.plmn);
 	return have = n < 0 ? 0 : n, n;
 }
 

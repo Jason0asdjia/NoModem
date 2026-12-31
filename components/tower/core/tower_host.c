@@ -29,11 +29,12 @@ void tower_host_up(const uint8_t *ip, size_t size)
 	}
 }
 
+static uint8_t in[2 + TOWER_HOST_MTU];
+static size_t got;		/* bytes of an answer that are here */
+static uint32_t since, asked;	/* ms: the last one came; the last question, 0: it is answered */
+
 size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity)
 {
-	static uint8_t in[2 + TOWER_HOST_MTU];
-	static size_t got;		/* bytes of an answer that are here */
-	static uint32_t since, asked;	/* ms: the last one came; the last question, 0: it is answered */
 	size_t size = 0;
 	/* The port holds 64 bytes, the rest of a packet follows within microseconds. */
 	for (int c, idle = 0; got < 2 || got < (size = 2 + ((size_t)in[0] << 8 | in[1]));) {
@@ -67,5 +68,13 @@ size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity)
 		unanswered += unanswered < gone;
 	}
 	return ours ? size - 2 : 0;
+}
+
+bool tower_host_waits(const uint8_t ue[4])
+{
+	(void)tower_host_down((const uint8_t[4]){0}, NULL, tower_host_on() ? TOWER_HOST_MTU : 0);
+	const bool here = got > 2 + 20 && got == 2 + ((size_t)in[0] << 8 | in[1]) && !memcmp(in + 2 + 16, ue, 4);
+	if (here) since = now();
+	return here;
 }
 #endif

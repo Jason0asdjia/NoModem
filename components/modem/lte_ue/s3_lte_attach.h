@@ -51,6 +51,7 @@ enum {
 	S3_LTE_RLC_RETX_QUEUE = 4,	/* NACKed PDUs or byte ranges waiting */
 	S3_LTE_RLC_MAX_RETX = 4,	/* retransmissions of one AMD PDU (maxRetxThreshold here) */
 	S3_LTE_RLC_POLLS = 4,		/* t-PollRetransmit expiries per SDU */
+	S3_LTE_RLC_CONFIRMED = 255,	/* polls: none any more, the cell has it all */
 	S3_LTE_RLC_RESEND = 1, S3_LTE_RLC_RESEND_SEGMENT = 2, S3_LTE_RLC_RESEND_LSF = 4,
 	S3_LTE_RLC_RESEND_POLL = 8, S3_LTE_RLC_RESEND_NEW = 16,
 };
@@ -65,7 +66,7 @@ struct s3_lte_rlc_retx {
 	uint16_t debit;		/* bytes taken off tx->acknowledged while armed */
 	uint16_t status_at;	/* after_msg4 + 1 of the last STATUS that queued a NACK, 0 none */
 	uint16_t poll_at;	/* s3_lte_srb1_tick: after_msg4 + 1 when t-PollRetransmit started, 0 stopped */
-	uint8_t polls;		/* its expiries for this SDU (S3_LTE_RLC_POLLS: done, or all ACKed) */
+	uint8_t polls;		/* its expiries for this SDU (S3_LTE_RLC_POLLS: done) */
 	/* DRB session: PDUs starting below base belong to the previous SDU (prev); start[] is relative to base. */
 	uint8_t base;
 	const uint8_t *prev;

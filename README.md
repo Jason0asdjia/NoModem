@@ -46,7 +46,7 @@ phone and as the cell. This is where it stands today:
 | **Get data** | 🟡 | ✅ | ✅ | ✅ | 🟡 | ✅ | ⬜ | ✅ | 🟡 | 🟡 |
 | **SMS (send, receive)** | 🟡 | ✅ | 🟡 | ✅ | 🟡 | ✅ | ⬜ | ✅ | – | – |
 | **Phone call** | – | 🟡 | ⬜ | ⬜ | ⬜ | ⬜ | – | – | – | – |
-| **All features** | **0 %** | **67 %** | **85 %** | **79 %** | **14 %** | **80 %** | **0 %** | **82 %** | **0 %** | **0 %** |
+| **All features** | **0 %** | **67 %** | **85 %** | **79 %** | **14 %** | **80 %** | **0 %** | **91 %** | **0 %** | **0 %** |
 
 ✅ works with equipment we did not build · 🟡 partly, or only between our own boards · ⬜ not yet · – does not apply
 

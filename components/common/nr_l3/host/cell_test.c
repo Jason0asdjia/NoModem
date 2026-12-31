@@ -198,6 +198,7 @@ static size_t out_size, in_size;
 static bool no_host, stream;	/* stream: the same packet again and again */
 bool tower_host_on(void) { return !no_host; }
 void tower_host_up(const uint8_t *ip, size_t size) { memcpy(out_there, ip, size), out_size = size; }
+bool tower_host_waits(const uint8_t ue[4]) { return (void)ue, false; }	/* (the 4G core's pages) */
 size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity)
 {
 	const size_t n = in_size;

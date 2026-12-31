@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* See board.h.   <app> <the cable: a file that all boards share> <sends: 0 down, 1 up, 2 nothing, 3 both> [<ms>:<a line typed then>] ...
  * Environment: PPM: this board's crystal is so much fast (it moves its clock and its carrier); DRIFT: so many ppm more each second; NOISE: the receiver's, rms of an axis in ADC steps (8);
- * XTAL: the crystal value stored on the board, ppb (0); WARM: a setting of the fast retune no longer fits the warmer chip after so many seconds;
+ * XTAL: the crystal value stored on the board, ppb (0); WARM: a setting of the fast retune fits the chip for so many seconds, then it is searched anew;
  * GAIN: of the cable (0.25); FADE=<ms>:<ms>: nothing comes over it from .. to; RUN_S: the end, seconds (60).
  *
  * Tasks are coroutines on one clock of CPU cycles: a task runs until it waits, and what it computes takes no time. The driver's calls wait for the time
@@ -110,8 +110,12 @@ int sdr_console_printf(const char *fmt, ...)
 }
 
 /* The chip */
+static void (*steer)(int32_t ppb);
+void board_xtal_watch(int32_t ppb, void (*set)(int32_t ppb)) { (void)ppb, steer = set; }
+static double wander;	/* the banks beside the true time since the first one, at most: us */
 static void end(void)
 {
+	if (steer) printf("board: the banks at most %.1f us beside the true time\n", wander);
 	cable->at[who] = 1ULL << 62;
 	for (int i = 0; i < 2; i++) if (sends == i || sends == 3) { for (int k = 0; k < RING; k++) cable->w[i][k] = 0; cable->until[i] = 1ULL << 62; }
 	fflush(stdout), exit(0);
@@ -128,14 +132,18 @@ static int32_t corr;
 static int locked;
 static double warm;	/* cycles; 0: never */
 static struct { uint32_t mhz; uint64_t at; } known[4];
+static int32_t behind(void) { return (int32_t)(1e9 * fast(mine, (double)now)) - corr; }
+/* A turn: 0.4 ms, 1.2 more when the driver has to search the setting (a new one, or it no longer fits). The correction follows the crystal. */
 static int tune(uint32_t mhz)
 {
 	int k = 0;
 	tuned = mhz;
-	while (locked && warm > 0 && k < 4 && known[k].at && known[k].mhz != mhz) k++;
-	if (!locked || warm <= 0 || (k < 4 && known[k].at)) return until(now + 100000), locked && warm > 0 && (double)(now - known[k].at) > warm ? -ERANGE : 0;	/* 0.4 ms */
-	until(now + 388000);		/* the search for the setting: 1.2 ms more */
-	return known[k].mhz = mhz, known[k].at = now, 0;
+	if (steer && abs(behind()) >= 100) steer(corr + (behind() > 200 ? 200 : behind() < -200 ? -200 : behind()));
+	while (k < 3 && known[k].at && known[k].mhz != mhz) k++;
+	const bool search = locked && warm > 0 && (!known[k].at || (double)(now - known[k].at) > warm);
+	until(now + (search ? 388000 : 100000));
+	if (search) known[k].mhz = mhz, known[k].at = now;
+	return 0;
 }
 void esp_sdr_fastlock_reset(void) { memset(known, 0, sizeof(known)), locked = 0; }
 uint32_t esp_sdr_tx_stream_extra;
@@ -144,6 +152,7 @@ int esp_sdr_set_freq(uint32_t mhz) { return warm > 0 ? tune(mhz) : (tuned = mhz,
 uint32_t esp_sdr_get_freq(void) { return tuned; }
 int esp_sdr_set_freq_corr_ppb(int32_t ppb) { return mine.corr = 1e-3 * (corr = ppb), 0; }
 int32_t esp_sdr_get_freq_corr_ppb(void) { return corr; }
+void esp_sdr_follow_ppb(int32_t ppb) { (void)esp_sdr_set_freq_corr_ppb(ppb); }
 int32_t esp_sdr_get_lo_residual_hz(void) { return 0; }
 int32_t esp_sdr_lo_residual_at_hz(uint32_t mhz) { (void)mhz; return 0; }
 int esp_sdr_tx_power(int index) { return 4 * index - 48; }
@@ -248,6 +257,9 @@ int esp_sdr_tx_fire_stream(const size_t counts[3], uint32_t target, esp_sdr_tx_s
 	enum esp_sdr_tx_slot next = ESP_SDR_TX_SLOT_PLAY;
 	*st = (struct esp_sdr_tx_stream_stats){0}, esp_sdr_tx_stream_extra = 0;
 	if ((int32_t)(target - (uint32_t)now) <= 0) return -ETIME;
+	static double first;
+	if (!first) first = line_at(t);
+	wander = fmax(wander, fabs(remainder(line_at(t) - first, 8000)) / 40);	/* streams begin at 0.4 or 1 ms */
 	for (uint32_t k = 0;; k++) {
 		until(t);
 		if (next == ESP_SDR_TX_SLOT_STOP) return 0;

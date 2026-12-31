@@ -23,7 +23,7 @@ cc $cf $inc -w -ffunction-sections -Wl,--gc-sections -Wl,--wrap=dect_find,--wrap
 [ $# -eq 0 ] || [ -n "${BUILD_ONLY:-}" ] || "$o/link_test" 20 8 6
 if [ $# -eq 0 ]; then
 	# a crystal that drifts 1 ppm in 20 s; one far off, and a break; reading and building half as slow again
-	"$o/link_test" 30 8 3; "$o/link_test" 20 -20 3 20 100 6; "$o/link_test" 15 15 -3 18 130; "$o/link_test" 15 0 0 25 60
+	"$o/link_test" 30 8 3; WARM=-6 "$o/link_test" 60 8 0; "$o/link_test" 20 -20 3 20 100 6; "$o/link_test" 15 15 -3 18 130; "$o/link_test" 15 0 0 25 60
 	# a third of the packets spoiled one way, a tenth the other
 	"$o/link_test" 60 -5 3 18 100 1e9 1 33 10
 	# the fixed side at the end of its range: weak, and the signal twice

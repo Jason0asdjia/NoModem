@@ -42,6 +42,10 @@ struct tower_av {
  * code is ever sent. 0 or -EACCES. */
 int tower_plmn(const char *imsi, uint8_t plmn[3]);
 
+/* The next card of a start line, "<IMSI> <K> <OPc>", of a test network and of the same one as the IMSI first (NULL: any). 1; 0: the line is at its end;
+ * -EINVAL: malformed, or no room for it (card NULL); -EACCES: another network. */
+int tower_card(const char **line, struct tower_sub *card, const char *first);
+
 /* Parse a plain uplink Attach Request. Returns 0, -EPROTONOSUPPORT (not an Attach Request) or
  * -EBADMSG. Does not match the IMSI against a subscriber. */
 int tower_emm_parse_attach(const uint8_t *nas, size_t size, struct tower_attach *out);

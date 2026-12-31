@@ -25,6 +25,7 @@ void esp_fill_random(void *p, size_t n) { memset(p, 0, n); }
 /* The radio. */
 enum { SSB = 1, SIB1, RAR, DATA, ORDER, PG };
 static int by[7], what, ssbs, sib1s, late, last_ssb = -20, worst_ssb;
+static bool deaf;
 static uint32_t down_slot, up_slot;	/* of the last sending, capture */
 static int answers[2], outside;	/* responses to preambles of even, odd frames; not 1 to 10 slots after theirs (38.331: 10 ms) */
 static uint32_t heard_slot, rar_slot, block_slot, order_slot, due_k;	/* the last of a kind, and how much later its uplink is */
@@ -55,13 +56,17 @@ int esp_sdr_rx_capture_at(enum esp_sdr_rate r, size_t n, struct esp_sdr_rx_burst
 	static uint32_t words[16384];
 	(void)r;
 	if (at > now + wait * 240ull) return -22;
+	deaf = at + 72000 < now;	/* begun 0.3 ms late, after a search: nothing in it can be read */
 	if (at > now) now = at;
 	*t0 = now, up_slot = slot_of(now + 240 * 100), now += n * 15;
 	*b = (struct esp_sdr_rx_burst){words, n};
 	return 0;
 }
-int esp_sdr_tx_loop_end_on(uint32_t mhz) { (void)mhz; now += 160 * 240; return 0; }
-int esp_sdr_tx_loop_begin_on(enum esp_sdr_rate r, uint32_t mhz) { (void)r, (void)mhz; now += 160 * 240; return 0; }
+/* Every 3001st turn the chip has become too warm for the known setting: the driver searches a new one. */
+static int anew;
+static void retune(void) { static unsigned turns; const bool search = ++turns % 3001 == 0; anew += search, now += (search ? 1400 : 160) * 240; }
+int esp_sdr_tx_loop_end_on(uint32_t mhz) { (void)mhz; retune(); return 0; }
+int esp_sdr_tx_loop_begin_on(enum esp_sdr_rate r, uint32_t mhz) { (void)r, (void)mhz; retune(); return 0; }
 uint32_t *esp_sdr_tx_loop_buf(int b, size_t *w) { static uint32_t banks[3 * 16384] __attribute__((aligned(65536))); *w = 16384; return banks + 16384 * (2 - b); }
 void esp_sdr_tx_cpu_own(void) {}
 void esp_sdr_tx_loop_end(void) {}
@@ -71,7 +76,8 @@ void esp_sdr_fastlock_reset(void) {}
 void esp_sdr_fastlock_enable(int on) { (void)on; }
 void esp_sdr_fastlock_set_settle(uint32_t us) { (void)us; }
 int esp_sdr_set_freq(uint32_t mhz) { (void)mhz; return 0; }
-int32_t esp_sdr_get_freq_corr_ppb(void) { return -11108; }
+/* It follows the temperature: 0.1 ppm more every 4 s. */
+int32_t esp_sdr_get_freq_corr_ppb(void) { return -11108 - 100 * (int32_t)(now / 960000000 % 80); }
 int32_t esp_sdr_lo_residual_at_hz(uint32_t mhz) { (void)mhz; return 0; }
 
 /* The physical layer: only its time. The phone: a preamble every now and then until it is connected, then answers and blocks, some lost. */
@@ -96,17 +102,17 @@ static int stage(size_t counts[3])
 #define nr_gnb_stage(t, hz, counts) ((const void *)(t) == &c.sib1 ? what = SIB1 : 0, stage(counts))
 static int heard(bool first, float *m)
 {
-	wrong += up_slot != (first ? rar_slot : order_slot) + due_k;
-	const bool ok = rand() % 50 != 0;
+	wrong += !deaf && up_slot != (first ? rar_slot : order_slot) + due_k;
+	const bool ok = !deaf && rand() % 50 != 0;
 	take(ok ? 3700 : 5500), *m = 0.9f;
 	return ok ? (first ? 88 : 900) : 0;
 }
 #define nr_gnb_pusch(g, h, rnti, b, w, out, m) heard((b) == &nr_gnb_msg3, m)
 static int answered(float *m)
 {
-	wrong += up_slot != block_slot + due_k;
+	wrong += !deaf && up_slot != block_slot + due_k;
 	take(2800), *m = 0.9f;
-	return rand() % 40 ? 1 : -1;
+	return !deaf && rand() % 40 ? 1 : -1;
 }
 #define nr_gnb_pucch(g, h, r, w, m) answered(m)
 /* The largest block each phone can read. blocks: sent first, not read; bytes. */
@@ -188,13 +194,13 @@ int main(int n, char **v)
 	if (rc) return 2;
 	if (loaded) return printf("loop, data always waiting: %d blocks, %d orders answered, longest from a request to its order %u slots, sent late %d\n", blocks_ok, orders_ok, unasked, late), unasked > 400 || late;
 	printf("loop, %u s: SSB %d (longest gap %d slots), SIB1 %d of %u; %d accesses, %u connected, %d at once, %d without a place, longest wait for a turn %u slots, %d blocks, %d orders answered, pages %d of %d; "
-	       "sent late %d, wrong slot %d, missed %u; responses %d to even frames, %d to odd, %d outside the window; longest without a search: %u slots even, %u odd\n",
-	       s, ssbs, worst_ssb, sib1s, 50 * s, accesses, (unsigned)c.n.connected, at_once, full, longest, blocks_ok, orders_ok, (int)c.n.pages, pages, late, wrong, (unsigned)c.n.missed, answers[0], answers[1], outside, unheard[0], unheard[1]);
+	       "sent late %d, wrong slot %d, missed %u with %d searches for a setting; responses %d to even frames, %d to odd, %d outside the window; longest without a search: %u slots even, %u odd\n",
+	       s, ssbs, worst_ssb, sib1s, 50 * s, accesses, (unsigned)c.n.connected, at_once, full, longest, blocks_ok, orders_ok, (int)c.n.pages, pages, late, wrong, (unsigned)c.n.missed, anew, answers[0], answers[1], outside, unheard[0], unheard[1]);
 	int bad = 0;
 	for (int i = 0; i < nr_gnb_phones; i++) {
 		const int n1 = blocks[i][0], mean = sum[i] / n1;
 		printf("  phone %d reads %d bytes: %d blocks, mean %d bytes, not read %.1f %%\n", i, reads[i], n1, mean, 100. * blocks[i][1] / n1);
 		bad += mean <= 133 || mean > reads[i] || blocks[i][1] * 100 > 8 * n1;	/* 133: where every phone starts */
 	}
-	return bad || worst_ssb > 20 || c.n.no_ssb || wrong || outside || late || !answers[1] || unheard[0] > 1000 || unheard[1] > 1000 || longest > 300;
+	return bad || worst_ssb > 20 || c.n.no_ssb || outside || wrong + late > anew /* what a search cost */ || !answers[1] || unheard[0] > 1000 || unheard[1] > 1000 || longest > 300;
 }

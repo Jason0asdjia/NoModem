@@ -295,6 +295,22 @@ int main(void)
 		fclose(f);
 	}
 
+	/* A start line's cards. */
+#define KEYS " 465b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf"
+	static const struct { const char *line; int cards, end; } lines[] = {
+		{"", 0, 0}, {"001010000000001" KEYS "  ", 1, 0}, {" 001010000000001" KEYS " 001010000000002" KEYS, 2, 0}, {"001010000000001" KEYS " 001010000000002" KEYS " 001010000000003" KEYS, 2, -EINVAL},
+		{"001010000000001" KEYS " 999700000000001" KEYS, 1, -EINVAL}, {"228010000000001" KEYS, 0, -EACCES}, {"00101000000001" KEYS, 0, -EINVAL}, {"001010000000001" KEYS "f", 0, -EINVAL},
+		{"001010000000001 g65b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf", 0, -EINVAL}, {"001010000000001" KEYS " 5", 1, -EINVAL}};
+	int wrong = 0;
+	for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+		struct tower_sub two[2];
+		const char *at = lines[i].line;
+		int k = 0, got;
+		while ((got = tower_card(&at, k < 2 ? &two[k] : NULL, k ? two[0].imsi : NULL)) > 0) k++;
+		wrong += k != lines[i].cards || got != lines[i].end || (k && (two[k - 1].key[0] != 0x46 || two[k - 1].opc[15] != 0xaf || two[k - 1].amf[0] != 0x80 || two[k - 1].imsi[14] != '0' + k));
+	}
+	check(!wrong, "the cards of a start line: one, two of one network; too many, foreign and malformed ones");
+
 	printf("\n%s (%d checks failed)\n", failures ? "tower_core: FAIL" : "tower_core: PASS", failures);
 	return failures ? 1 : 0;
 }

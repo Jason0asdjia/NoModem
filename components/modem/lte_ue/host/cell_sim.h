@@ -306,10 +306,10 @@ static void cell_ul(long n, int got);
 static void cell_dl(long n, struct air *a);
 
 static bool let_gone(void);	/* mhz20: the cell dropped the connection without its core */
-/* The cell's call for a phone with a text waiting, in its frame of each 32 (enb_m4.c, page()). */
+/* The cell's call for a phone with a text or a packet waiting, in its frame of each 32 (enb_m4.c, page()). */
 static void page_dl(long n, struct air *a)
 {
-	if (n % 10 != 9 || (tower_conn_live(&conn) && !let_gone()) || !cfg.texts) return;
+	if (n % 10 != 9 || (tower_conn_live(&conn) && !let_gone())) return;
 	if (n / 10 % 3000 == 0) known.pages = 0;	/* after half a minute once more, as a message centre does */
 	a->page = tower_page(&net, &sub, 1, (uint32_t)(n / 10 % 1024), a->mac) == 0;
 	if (verbose && a->page) printf("  %9.2f ms cell: a page\n", now / MS);

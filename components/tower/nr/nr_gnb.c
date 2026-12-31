@@ -70,6 +70,15 @@ static struct {
 	struct { uint32_t preambles, connected, blocks, repeats, lost, pages, missed, late, no_ssb, no_sib1; } n;
 } c;
 
+/* The crystal's correction as it is now, from slot n on, whose time stays. */
+static void follow(uint32_t n)
+{
+	const int64_t slip = 240LL * esp_sdr_get_freq_corr_ppb();	/* 240000 cycles a slot x 1e6 slots x ppb / 1e9 */
+	c.t0 += (uint64_t)((int64_t)n * (c.slip - slip) / 1000000), c.slip = slip;
+	c.down_hz = (float)esp_sdr_lo_residual_at_hz(NR_GNB_DL_MHZ), c.up_hz = (float)esp_sdr_lo_residual_at_hz(NR_GNB_UL_MHZ);
+	c.det.cfg.cfo_hz = (double)-c.up_hz;
+}
+
 static uint64_t slot_at(uint32_t n) { return c.t0 + (uint64_t)n * 240000U + (uint64_t)((int64_t)n * c.slip / 1000000); }
 /* Now, in tenths of a slot since slot 0. */
 static int32_t tenths(void)
@@ -363,7 +372,7 @@ int nr_gnb_run(const struct nr_gnb *g, struct nr_core *cores, int gain, int rx_g
 		cores[i].group = (uint8_t)(g->own0 / 6), cores[i].shift = (uint8_t)nr_gnb_shift[i];	/* the phones' own settings, nr_rrc_setup() */
 		c.ue[i].core = &cores[i];
 	}
-	c.down_hz = (float)esp_sdr_lo_residual_at_hz(NR_GNB_DL_MHZ), c.up_hz = (float)esp_sdr_lo_residual_at_hz(NR_GNB_UL_MHZ);
+	follow(0);
 	nr_gnb_prach(g, -c.up_hz, 0, &pc);
 	c.mem = aligned_alloc(16, nr_gnb_tones * sizeof(cplxf));
 	cplxf *kept = aligned_alloc(16, nr_gnb_tones * sizeof(cplxf));
@@ -381,7 +390,6 @@ int nr_gnb_run(const struct nr_gnb *g, struct nr_core *cores, int gain, int rx_g
 	if (rc) return rc;
 	const char *a = (const char *)esp_sdr_tx_loop_buf(1, &words), *b = (const char *)esp_sdr_tx_loop_buf(2, &words);
 	if (a - b != 0x10000) return -EFAULT;	/* work() needs them side by side */
-	c.slip = 240LL * esp_sdr_get_freq_corr_ppb();	/* 240000 cycles a slot x 1e6 slots x ppb / 1e9 */
 	struct nr_gnb_slot warm;	/* the first SSB would be late with its code still in the flash */
 	size_t counts[3];
 	nr_gnb_begin(&warm, g, 0, c.mem);
@@ -394,6 +402,7 @@ int nr_gnb_run(const struct nr_gnb *g, struct nr_core *cores, int gain, int rx_g
 	for (;;) {
 		int32_t now = tenths();
 		const uint32_t n = now > 0 ? (uint32_t)now / 10U : 0;
+		if (c.slip != 240LL * esp_sdr_get_freq_corr_ppb()) follow(n);
 		if (n > 1000U * seconds || c.stranger) break;
 		if (n > report) {
 			const uint32_t v[10] = {c.n.preambles, c.n.connected, c.n.blocks, c.n.repeats, c.n.lost, c.n.pages, c.n.no_ssb, c.n.no_sib1, c.n.missed, c.n.late};

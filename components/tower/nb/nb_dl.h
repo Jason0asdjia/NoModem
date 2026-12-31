@@ -16,7 +16,7 @@ enum {
 struct nb_tone { float re, im; };		/* 1: a pilot's or a QPSK tone's size */
 
 struct nb_cell {
-	uint16_t pci;		/* even: SIB1 begins in frame 0 (36.213 table 16.4.1.3-4) */
+	uint16_t pci;
 	uint16_t mcc, mnc, tac;	/* mnc: two digits */
 	uint32_t id;		/* 28 bits */
 	int8_t nrs_dbm;		/* a pilot tone's power at the board's connector */
@@ -58,7 +58,8 @@ extern const uint16_t nb_wave_from[NB_WAVE_BANKS + 1];	/* sample times at 40 MS/
  * hole gets at most one sample shorter). Each hole takes its share. */
 static inline int64_t nb_wave_drift(uint32_t k, int64_t step) { return (int64_t)k * step / (NB_WAVE_BANKS * 1000000000LL); }
 void nb_wave_init(void);
-void nb_wave_make(struct nb_wave *w, struct nb_tone s[NB_SYMBOLS][NB_TONES]);
+/* The carrier turned by `phase` at its start and by `turns` more until its end (1: once round), for what the synthesizer's steps leave. */
+void nb_wave_make(struct nb_wave *w, struct nb_tone s[NB_SYMBOLS][NB_TONES], double phase, double turns);
 /* Bank b's words (up to 15 more are written); to: 16-byte aligned. */
 void nb_wave_bank(const struct nb_wave *w, int b, uint32_t *to);
 

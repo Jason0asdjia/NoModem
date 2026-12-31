@@ -59,7 +59,7 @@ frequency, because the 16 MS/s capture folds them onto each other. The scanner r
 > you. Hide them before you post a scan (the issue template reminds you).
 
 **Crystal:** each scan measures the board's crystal on the strongest cell it decoded, and stores the value in the
-board's flash (NVS) when it is new or moved by more than 1 ppm. The connecting firmwares use it automatically
+board's flash (NVS) with the chip's temperature, one value per 8 °C. The connecting firmwares use it automatically
 (below, "Crystal correction"). Flashing another firmware keeps it; erasing the whole flash removes it. A scan
 starts with a ±50 kHz search (any board), then narrows to ±15 kHz once the crystal is known.
 
@@ -238,6 +238,10 @@ above.
 
 The phone follows the crystal as the chip warms and cools. A 20 MHz build finds its cell within about 6 ppm of the starting value
 and stores what it learned; a 10 MHz build within about 8 ppm, and it starts from the stored value again after a reset.
+
+A cell has nobody to follow: it takes the correction for the chip's temperature from the stored values, at the start and then four
+times a second while it sends. The curve between and beyond them is the one of two measured boards: down by 0.13 ppm per °C at most, lowest at 78 °C, up again above.
+One value is enough for about 1 ppm; with a cold and a warm scan it is better. A value stored by older firmware has no temperature: scan again.
 
 ### When it does not work
 
@@ -458,7 +462,7 @@ Let the PC take the port, from the repository root: `python3 scripts/lab/interne
 one line, up to three cards of one test network (001 or 999) on it:
 
 ```
-s <seconds> <power step, 0 to 17> <barred, 0 or 1> <receiver gain, 0 to 90> <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
+s <seconds> <power step, 0 to 17> <barred, 0 or 1> <receiver gain, 0 to 90> [<cell's number, 0 to 503>] <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
 ```
 
 Over our cable, step 8 and gain 70 were right: the device read -84 dBm. Start with less power.
@@ -474,7 +478,7 @@ All data goes the way that every NB-IoT device must know: inside the signalling 
 The device must allow NB-IoT in band 1 and a cell without a second one beside it ("standalone").
 
 **The device does not find the cell?** A cold board can be too far off its frequency: let it send for one or two minutes, then switch the device on.
-**The cell was started again?** It has forgotten the device: switch the device off and on.
+**The cell was started again?** It has forgotten the device, which signs in anew by itself, usually within a minute.
 
 ## DECT NR+
 

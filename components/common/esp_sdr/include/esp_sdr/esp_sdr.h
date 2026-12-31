@@ -48,6 +48,9 @@ uint32_t esp_sdr_get_freq(void);
  * direct PLL tuning. 0 (also before esp_sdr_init()), -EINVAL beyond the max, -ERANGE as esp_sdr_set_freq(). */
 int esp_sdr_set_freq_corr_ppb(int32_t ppb);
 
+/** The same for a small change while sending: nothing is tuned now, the next turn of the radio takes it. */
+void esp_sdr_follow_ppb(int32_t ppb);
+
 /** @return The crystal correction in force in ppb (the model's at the last retune, if any). */
 int32_t esp_sdr_get_freq_corr_ppb(void);
 

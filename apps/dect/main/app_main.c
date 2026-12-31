@@ -66,6 +66,7 @@ static void told(const char *what)
 }
 
 static int gain, step;
+static void warmer(int32_t ppb) { link.wanted = ppb; }
 static void radio(void *arg)
 {
 	struct dect_link *const l = &link;
@@ -109,7 +110,8 @@ static bool run(char **w, int n)
 		int32_t ppb = 0;
 		if (board_xtal_load(&ppb)) P("no crystal value stored: run the scanner once on this board\n");
 		memset(l, 0, sizeof(*l));
-		l->work = work, l->room = room, l->khz = 450144 + 864 * channel, l->ppb = ppb, l->poll = poll;
+		l->work = work, l->room = room, l->khz = 450144 + 864 * channel, l->ppb = l->wanted = ppb, l->poll = poll;
+		board_xtal_watch(ppb, warmer);
 		step = number(w, n, 1, 0, 0, 17), gain = number(w, n, 3, 60, 1, 80);
 		while (l->mac.power < 15 && 4 * powers[l->mac.power + 1] <= esp_sdr_tx_power(step)) l->mac.power++;
 		/* A made-up network; the device's numbers by chance. */

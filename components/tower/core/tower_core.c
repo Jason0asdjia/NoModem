@@ -3,6 +3,7 @@
 #include "s3_lte_sec.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #pragma push_macro("__must_check")
@@ -77,6 +78,26 @@ int tower_plmn(const char *imsi, uint8_t plmn[3])
 	plmn[1] = (uint8_t)(0xf0 | (imsi[2] & 15));
 	plmn[2] = (uint8_t)((imsi[4] & 15) << 4 | (imsi[3] & 15));
 	return 0;
+}
+
+int tower_card(const char **line, struct tower_sub *card, const char *first)
+{
+	char imsi[20], k[40], opc[40];
+	uint8_t plmn[3];
+	int used = 0, rc = 1;
+	const char *p = *line + strspn(*line, " ");
+	if (!*p) return 0;
+	if (!card || sscanf(p, "%19s %39s %39s%n", imsi, k, opc, &used) != 3 || strlen(imsi) != 15 || strspn(imsi, "0123456789") != 15 || strlen(k) != 32 || strlen(opc) != 32 ||
+	    strspn(k, "0123456789abcdefABCDEF") != 32 || strspn(opc, "0123456789abcdefABCDEF") != 32 || (first && strncmp(imsi, first, 5))) rc = -EINVAL;
+	else if (tower_plmn(imsi, plmn)) rc = -EACCES;
+	else {
+		*card = (struct tower_sub){.amf = {0x80}, .sqn = 32};	/* (the first answer of the card corrects an old number) */
+		memcpy(card->imsi, imsi, 16);
+		for (unsigned i = 0, a, b; i < 16 && sscanf(k + 2 * i, "%2x", &a) == 1 && sscanf(opc + 2 * i, "%2x", &b) == 1; i++) card->key[i] = (uint8_t)a, card->opc[i] = (uint8_t)b;
+		*line = p + used;
+	}
+	wipe(imsi, sizeof(imsi)), wipe(k, sizeof(k)), wipe(opc, sizeof(opc));
+	return rc;
 }
 
 bool tower_sub_match(const struct tower_sub *sub, const struct tower_attach *att)

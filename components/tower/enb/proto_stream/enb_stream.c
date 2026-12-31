@@ -904,12 +904,15 @@ int enb_stream_run(unsigned mhz, int gain, uint32_t seconds)
 	 * the TX mask, hand the gap to g_gap_fn, then on to the next transmitted subframe. A burst starts on its
 	 * subframe's true time, SF_T: the cycle counter and the DAC run on the crystal (ppb off, as the carrier
 	 * before its correction), which the gaps take up (a UE would have to track the frame timing sliding). */
-	const uint64_t t0 = sdr_cycles64() + sdr_us_to_cycles(3000);
-	const int64_t slip = (int64_t)sf_cycles * esp_sdr_get_freq_corr_ppb() / 1000;   /* cycles per 1e6 subframes */
+	uint64_t t0 = sdr_cycles64() + sdr_us_to_cycles(3000);
+	int64_t slip = (int64_t)sf_cycles * esp_sdr_get_freq_corr_ppb() / 1000;   /* cycles per 1e6 subframes */
 #define SF_T(n) (t0 + (uint64_t)((int64_t)(n) * sf_cycles + (int64_t)(n) * slip / 1000000))
 	uint32_t sf = 0;
 	while (!sf_tx(sf)) sf++;
 	for (;;) {
+		/* The correction follows the temperature: from this subframe on, whose time stays. */
+		const int64_t slip_now = (int64_t)sf_cycles * esp_sdr_get_freq_corr_ppb() / 1000;
+		t0 += (uint64_t)((int64_t)sf * (slip - slip_now) / 1000000), slip = slip_now;
 		const uint64_t t = SF_T(sf);
 		sdr_atomic_set(&g_free, (sdr_atomic_val_t)(3U * sf + 3U));
 		sdr_sem_give(&g_wake);

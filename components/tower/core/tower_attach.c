@@ -110,7 +110,7 @@ static size_t start_rrc(struct tower_link *t, uint8_t message)
 static int protect_nas(struct tower_link *t, uint8_t header, uint8_t *nas, size_t n)
 {
 	const uint32_t count = t->nas_dl++;
-	if (kept(t)) kept(t)->nas_dl = t->nas_dl;
+	if (kept(t) && t->nas_on) kept(t)->nas_dl = t->nas_dl;	/* (before the Security Mode Complete the record is the old key's) */
 	nas[0] = header;
 	nas[5] = (uint8_t)count;
 	int rc = header == hdr_integrity_new ? 0 :
@@ -174,12 +174,16 @@ static size_t take(struct tower_link *t, bool worst, uint8_t *to)
 }
 
 /* The next packet goes on the DRB; its length field becomes the PDCP header. */
+/* ESM DATA TRANSPORT (TS 24.301 8.3.25): the length field is its container's. A function of its own, for the 4G cell's small stack has no room for its buffer. */
+static __attribute__((noinline)) int nb_packet(struct tower_link *t)
+{
+	uint8_t nas[nas_header + 3 + TOWER_SDU_BYTES] = {[nas_header] = TOWER_EBI << 4 | 2, 0, data_transport};
+	return send_nas(t, hdr_ciphered, nas, 3U + take(t, false, nas + nas_header + 3));
+}
+
 static int send_packet(struct tower_link *t)
 {
-	if (t->net->nb) {	/* ESM DATA TRANSPORT (TS 24.301 8.3.25): the length field is its container's */
-		uint8_t nas[nas_header + 3 + TOWER_SDU_BYTES] = {[nas_header] = TOWER_EBI << 4 | 2, 0, data_transport};
-		return send_nas(t, hdr_ciphered, nas, 3U + take(t, false, nas + nas_header + 3));
-	}
+	if (t->net->nb) return nb_packet(t);
 	const size_t n = take(t, false, t->tx.sdu);
 	const uint32_t count = t->rb[TOWER_DRB_LCID - 1].dl_count++;
 	put16(t->tx.sdu, 0x8000U | (count & 0xfffU));
@@ -527,7 +531,7 @@ int tower_text(const struct tower_net *net, const char *to, const char *text)
 
 static bool waits(const struct tower_net *net, unsigned who)
 {
-	return net->post.boxes[who].size && net->ues[who].here && net->ues[who].texts && net->ues[who].pages < TOWER_PAGES;
+	return net->post.boxes && net->post.boxes[who].size && net->ues[who].here && net->ues[who].texts && net->ues[who].pages < TOWER_PAGES;
 }
 
 bool tower_text_waits(const struct tower_net *net, int but)
@@ -536,12 +540,24 @@ bool tower_text_waits(const struct tower_net *net, int but)
 	return false;
 }
 
+/* A packet of the PC's for a phone that was here. */
+static bool packet_waits(const struct tower_net *net, unsigned who)
+{
+#ifdef TOWER_HOST
+	uint8_t ue[4];
+	ue_address(net, who, ue);
+	return net->ues[who].here && net->ues[who].pages < TOWER_PAGES && tower_host_waits(ue);
+#else
+	return (void)net, (void)who, false;
+#endif
+}
+
 int tower_page(const struct tower_net *net, const struct tower_sub *subs, unsigned count, uint32_t frame, uint8_t out[TOWER_PAGE_BYTES])
 {
-	for (unsigned i = 0; net->ues && net->post.boxes && i < count; i++) {
-		/* The frame: IMSI mod 1024 (NB-IoT: 4096) mod T (TS 36.304 7.1). */
+	for (unsigned i = 0; net->ues && i < count; i++) {
+		/* The frame: IMSI mod 1024 mod T (TS 36.304 7.1); NB-IoT, where nB is T / 2: twice the IMSI mod 4096 mod T / 2. */
 		const unsigned cycle = net->nb ? TOWER_NB_PAGING_CYCLE : TOWER_PAGING_CYCLE;
-		if (!waits(net, i) || (strtoull(subs[i].imsi, NULL, 10) - frame) % cycle) continue;
+		if ((strtoull(subs[i].imsi, NULL, 10) * (net->nb ? 2 : 1) - frame) % cycle || (!waits(net, i) && !packet_waits(net, i))) continue;
 		if (net->ues[i].pages >= 3U && frame / cycle % (512U / cycle)) continue;	/* it may be out of reach for a while: then every 5 s */
 		/* PCCH-Message (TS 36.331 6.2.2): Paging with a list of one record: S-TMSI, packet side. PCCH-Message-NB is the same but for that last bit. */
 		const uint8_t id[5] = {net->mme[2], net->tmsi[0], net->tmsi[1], net->tmsi[2], (uint8_t)(net->tmsi[3] + i)};
@@ -574,7 +590,7 @@ static int ul_nas(struct tower_link *t, uint8_t *nas, size_t size)
 	if (rc == 0) rc = cipher(t, t->k_enc, count, S3_LTE_NAS_BEARER, S3_LTE_NAS_DIR_UL, p, size);
 	if (rc) return rc;
 	t->nas_ul = count + 1U;
-	if (kept(t)) kept(t)->nas_ul = t->nas_ul;
+	if (kept(t) && t->nas_on) kept(t)->nas_ul = t->nas_ul;
 
 	const bool emm = p[0] == 0x07;
 	if (first && emm && p[1] == 0x5e) {				/* Security Mode Complete */

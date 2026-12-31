@@ -716,6 +716,7 @@ static void msg3_kinds(void)
 }
 
 /* Text messages over the air model: to a connected phone, from it, and to an idle one that comes back with a Service Request. */
+static bool commanded(void) { return t.state == TOWER_ATTACH_NAS_SMC; }
 static bool texted(void) { return !conn.net->post.boxes[0].size && attached(); }
 static void known_phone(void)
 {
@@ -744,6 +745,18 @@ static void known_phone(void)
 	ok = run(2 * TOWER_CONN_YIELD, over);
 	printf("    a text for the other phone: the quiet one is released after %u frames\n", air.frame - from);
 	check(ok && tower_page(&net, &(struct tower_sub){.imsi = "001010000000001"}, 1, 0, page) == -1, "one connection at a time: it makes room");
+
+	/* It signs in anew and is gone after the Security Mode Command: the old keys stay, and so do their counts, or a key stream would be used twice. */
+	const struct s3_lte_nas_sec before = ue.s.nas;
+	const struct s3_lte_bearer had = ue.s.bearer;
+	const struct tower_ue old = ues[0];
+	start(&net, &sub, -1);
+	ok = run(1000, commanded);
+	air.gone = true;
+	ok = ok && run(3000, over);
+	printf("    the old keys' counts: down %u, was %u; up %u, was %u\n", ues[0].nas_dl, old.nas_dl, ues[0].nas_ul, old.nas_ul);
+	check(ok && ues[0].here && ues[0].nas_dl == old.nas_dl && ues[0].nas_ul == old.nas_ul && !memcmp(ues[0].kasme, old.kasme, sizeof(old.kasme)), "a sign-in that breaks off leaves the old keys and their counts as they were");
+	ue.s.nas = before, ue.s.bearer = had;
 
 	for (unsigned percent = 0; percent <= 20; percent += 20) {
 		unsigned back = 0, frames = 0;

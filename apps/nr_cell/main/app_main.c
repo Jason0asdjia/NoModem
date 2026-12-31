@@ -31,31 +31,12 @@ enum { seconds = 1800, gain = 11 /* 1.5 dBm, 5.5 dB over what our phone needs on
 static struct nr_gnb gnb;
 static struct nr_sub subs[cards];
 
-static bool hex16(const char *s, uint8_t out[16])
-{
-	unsigned b;
-	for (int i = 0; i < 16; i++) {
-		if (sscanf(s + 2 * i, "%2x", &b) != 1) return false;
-		out[i] = (uint8_t)b;
-	}
-	return strlen(s) == 32;
-}
-
 /* The start line's cards into subs, never printed; plmn: the first one's network. Their number, or -1. */
-static int read_cards(char *p, char plmn[6])
+static int read_cards(const char *p, char plmn[6])
 {
-	char imsi[20], k[40], opc[40];
-	int n = 0, used;
-	for (; sscanf(p, "%19s %39s %39s%n", imsi, k, opc, &used) == 3; p += used, n++) {
-		if (n == cards || strlen(imsi) != 15 || (n && strncmp(imsi, plmn, 5)) || !hex16(k, subs[n].card.key) || !hex16(opc, subs[n].card.opc)) break;
-		memcpy(subs[n].card.imsi, imsi, 16);
-		if (!n) memcpy(plmn, imsi, 5);
-		subs[n].card.amf[0] = 0x80;
-		subs[n].card.sqn = 32;
-	}
-	while (*p == ' ') p++;
-	wipe(imsi, sizeof(imsi)), wipe(k, sizeof(k)), wipe(opc, sizeof(opc));
-	return *p ? -1 : n;
+	int n = 0, rc;
+	while ((rc = tower_card(&p, n < cards ? &subs[n].card : NULL, n ? subs[0].card.imsi : NULL)) > 0) if (!n++) memcpy(plmn, subs[0].card.imsi, 5);
+	return rc ? -1 : n;
 }
 
 #ifdef CONFIG_NR_CELL_ALLOW_TX
@@ -132,6 +113,7 @@ static void cell(char *line)
 	if (rc == 0) rc = esp_sdr_init();
 	if (rc == 0) rc = esp_sdr_tx_set_lpf(0, 0);
 	if (rc == 0) rc = esp_sdr_set_freq_corr_ppb(ppb);
+	board_xtal_watch(ppb, esp_sdr_follow_ppb);
 	P("nr_cell: idf %s, network %03d-%0*d, %d cards, PCI %d, %d blocks, %d MHz down, %d up, crystal %ld ppb%s, SIB1 %d bytes, heap %u: start %d\n", IDF_VER, gnb.sib.mcc, gnb.sib.mnc_digits,
 	  gnb.sib.mnc, n, gnb.pci, gnb.prbs, NR_GNB_DL_MHZ, NR_GNB_UL_MHZ, (long)ppb, given || stored ? "" : " (NONE STORED)", gnb.sib1_bytes, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), rc);
 	if (rc == 0) rc = nr_gnb_run(&gnb, cores, gain, rx_gain, seconds, poll);

@@ -199,6 +199,8 @@ static int silence(uint32_t *target)
 	for (int i = 0; i <= banks; i++) g.t += (uint32_t)(WCDMA_BANK_CYCLES + wcdma_dl_trim(&g.acc, 10LL * g.step));     /* g.t: when the last bank began */
 	*target = g.t, g.base = at + (uint32_t)banks, g.k = g.base;   /* (core 0 codes the frames after the silence meanwhile) */
 	int rc = esp_sdr_tx_loop_end_on(WCDMA_UL_MHZ);
+	const int32_t ppb = esp_sdr_get_freq_corr_ppb();	/* follows the temperature: the carrier of the banks to come, and their time */
+	g.step = (int32_t)(wcdma_dl_trim_step(ppb, esp_sdr_lo_residual_at_hz(WCDMA_DL_MHZ)) / 10), ear.step = EAR_BYTE * (1.0 + 1e-9 * ppb);
 	rec->at = rec->count = message ? before : 0, rec->acc_i = rec->acc_q = rec->have = 0;
 	for (uint32_t i = 0; message && i < before; i++) rec->seg[0][i] = i & 1U ? 0x88 : 0;      /* no level, no offset */
 	g.msg = false, ear.message = message;
@@ -275,6 +277,7 @@ static int sending(uint32_t seconds, int step, int32_t ppb)
 	int rc = esp_sdr_init();
 	if (rc == 0) rc = esp_sdr_tx_set_lpf(0, 0);
 	if (rc == 0) rc = esp_sdr_set_freq_corr_ppb(ppb);
+	if (UMTS_TURNS) board_xtal_watch(ppb, esp_sdr_follow_ppb);
 	if (rc == 0) rc = esp_sdr_tx_set_gain(step);
 	if (rc == 0 && UMTS_TURNS) {            /* the uplink's noise sets the ring's scale */
 		struct esp_sdr_rx_burst noise;

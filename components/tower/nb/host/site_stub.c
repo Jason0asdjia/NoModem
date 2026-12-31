@@ -12,7 +12,7 @@ static struct tower_sub card = {.imsi = "001010000000001", .key = {0x46, 0x5b, 0
 static void (*say)(const char *);
 void test_say(void (*f)(const char *)) { say = f; }
 static void fill(void *to, size_t n) { for (uint8_t *p = to; n; n--) *p++ = (uint8_t)rand(); }
-void test_begin(void) { nb_site_begin(&(const struct nb_cell){.pci = 2, .mcc = 1, .mnc = 1, .tac = 1, .id = 1, .nrs_dbm = -15}, &card, 1, fill); }
+void test_begin(unsigned area) { nb_site_begin(&(const struct nb_cell){.pci = (uint16_t)(area + 1), .mcc = 1, .mnc = 1, .tac = (uint16_t)area, .id = 1, .nrs_dbm = -15}, &card, 1, fill); }
 void test_heard(uint32_t n, struct nb_air *a) { struct nb_heard h; nb_site_listen(n, a, &h), nb_site_heard(&h); }
 int sdr_console_printf(const char *f, ...)
 {

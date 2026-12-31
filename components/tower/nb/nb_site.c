@@ -299,7 +299,7 @@ void nb_site_heard(const struct nb_heard *h)
 		const bool cut = h->ack != 1 && kind == DOWN && knock.waits;	/* (a device that knocks hears nothing else) */
 		if (cut) held.n = (uint8_t)(x.bits / 8U), memcpy(held.pdu, x.pdu, held.n);
 		if (h->ack == 1 || cut || x.tries++ == DOWN_TRIES) {
-			if (h->ack != 1 && kind == MSG4) ue.rnti = 0;
+			if (h->ack == 0 && kind == MSG4) ue.rnti = 0;	/* without any answer it may have read it: it is asked, and the core gives up in time */
 			x.kind = IDLE;
 		} else place();
 		return;

@@ -368,6 +368,7 @@ static void identify(struct umts_core *c, unsigned side, const uint8_t *id, size
 static void begin(struct umts_core *c, unsigned side, uint8_t request, const uint8_t *id, size_t n, const uint8_t *where)
 {
 	uint8_t ours[5];
+	if (c->changing == (int)side) return;	/* the keys of the one before are on their way: that one comes first */
 	(void)area(c, ours);
 	c->side[side] = (struct umts_side){.request = request, .ksi = c->side[side].ksi};
 	identify(c, side, id, n, !where || !memcmp(where, ours, 5));

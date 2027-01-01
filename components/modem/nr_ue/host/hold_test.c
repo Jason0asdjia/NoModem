@@ -337,6 +337,24 @@ static void foreign(void)
 	check(read && can(&c, &d) && o.places == 8 && o.place[7].occ == 2 && o.every == 40 && o.report[0].every == 80 && o.report[0].offset == 1 && o.report[0].bits == 4 && nr_camp_report(&o.report[0], 20, -90, 0) == 6 && nr_camp_report(&o.report[0], 1, -90, 0) == 12, "another make of cell: its settings are read, the phone can do them all");
 }
 
+/* The sizes of a wide region's orders, from settings that a cell of 10 MHz may send: 48 bits, and 8 or 9 more with code block groups. The polar code reads up to 56. */
+static void order_sizes(void)
+{
+	struct nr_sib1 s = {.down.prbs = 52, .up.prbs = 52};
+	struct nr_look k;
+	struct nr_ded d;
+	nr_ded_init(&d);
+	d.codebook_dynamic = true, d.k1s = 8, d.coresets = d.spaces = 1;
+	d.coreset[0].groups = 0xff, d.coreset[0].symbols = 1, d.coreset[0].tci = true;
+	d.space[0].own = d.space[0].formats11 = true, d.space[0].every = 1, d.space[0].symbols = 0x2000;
+	d.pdsch.allocation = d.pusch.allocation = 1;
+	bool ok = !nr_look_set(&k, &d, &s) && k.wide.sizes[0] == 48;
+	d.pdsch.cbg = 8;
+	ok &= !nr_look_set(&k, &d, &s) && k.wide.sizes[0] == 56;
+	d.pdsch.cbg_flush = true;
+	check(ok && nr_look_set(&k, &d, &s), "orders of 48 and 56 bits are looked for, settings that make 57 are refused");
+}
+
 int main(int n, char **v)
 {
 	struct lte_ue_config config = {.tx_gain = 15, .allow_tx = true};
@@ -345,7 +363,7 @@ int main(int n, char **v)
 	if (nr_gnb_init(&gnb, NR_GNB_PCI, 52, "00101") || nr_net_init(&net, 1, 1) || lte_ue_start(&config, &u) != LTE_UE_OK) return printf("set-up\n"), 1;
 	restart(), new_sim('1');
 	check(run(600, NULL, true) == LTE_UE_OK && app.ups == 1 && app.answers >= app.pings - 1 && app.pings > 590 && app.worst < 200 && !subs[0].registered, "10 minutes, a ping a second: all answered, one address; signed off at the end");
-	foreign(), power();
+	foreign(), power(), order_sizes();
 	tpc_up = 0;	/* "1 dB less" with every order: the phone must follow */
 	(void)run(20, NULL, true);
 	check(c.up_db < -35 && app.answers >= app.pings - 1, "the cell wants less with every order: less it gets"), tpc_up = 1;

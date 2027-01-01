@@ -7,13 +7,15 @@
 int nr_camp_ssb(struct nr_camp *c)
 {
 	static const uint8_t first_slot[8] = {0, 0, 2, 2, 5, 5, 7, 7};
-	if (c->kssb > 23 || (c->coreset0 != 6 && c->coreset0 != 7) || c->ss0 > 7) return -1;
+	if (c->kssb > 23 || (c->coreset0 != 6 && c->coreset0 != 7) || (c->ss0 > 7 && c->ss0 != 11)) return -1;
 	const int below = c->coreset0 == 6 ? 12 : 16;	/* blocks of CORESET 0 below the SSB's lowest */
 	const int lowest = -120 - c->kssb - 12 * below;	/* its lowest tone from the SSB's centre */
 	/* Whole MHz (the radio's quick changes) a whole number of tones from the SSB: one of any three. */
 	int mhz = (c->ssb_khz + 15 * (lowest + NR_TONES / 2) + 500) / 1000;
 	for (int k = 1; (c->ssb_khz - 1000 * mhz) % 15; k = k > 0 ? -2 : 3) mhz += k;
-	c->sib1_slot = first_slot[c->ss0] + (c->ss0 % 2 ? c->ssb / 2 : c->ssb);	/* each SSB has its own; odd: two in a slot */
+	/* Table 13-11 row 11: O = 0, M = 1, with CORESET 0 in symbol 2. */
+	c->sib1_slot = c->ss0 == 11 ? c->ssb : first_slot[c->ss0] + (c->ss0 % 2 ? c->ssb / 2 : c->ssb);
+	c->sib1_symbol = c->ss0 == 11 ? 2 : 0;
 	c->rx = (struct nr_dl_slot){.pci = c->pci, .first_pilot = c->first_pilot, .lo_khz = 1000 * mhz, .tone0 = (c->ssb_khz - 1000 * mhz) / 15 + lowest};
 	return 0;
 }
@@ -21,7 +23,7 @@ int nr_camp_ssb(struct nr_camp *c)
 int nr_camp_sib1(struct nr_camp *c, const uint8_t *data, int bytes)
 {
 	struct nr_sib1 *s = &c->sib;
-	if (nr_sib1_parse(data, (size_t)bytes, s) || !s->ra_coreset0 || !s->up.prbs || !s->ra_window_slots || s->up.scs || s->prach_index > 27) return -1;	/* no uplink or no access in it: not for a phone */
+	if (c->sib1_symbol || nr_sib1_parse(data, (size_t)bytes, s) || !s->ra_coreset0 || !s->up.prbs || !s->ra_window_slots || s->up.scs || s->prach_index > 27) return -1;	/* no uplink or no access in it: not for a phone */
 	c->rx.block0 = s->point_a - (c->coreset0 == 6 ? 12 : 16);
 	/* A connected phone's blocks count from the bandwidth part's start: within reach in steps of whole MHz and tones; CORESET 0 may touch the edge. */
 	while (s->down.prbs > NR_CORESET0_PRB && c->rx.tone0 + 12 * (s->carrier + s->down.prb - c->rx.block0) < -NR_REACH && c->rx.tone0 + NR_TONES + 200 <= 512)

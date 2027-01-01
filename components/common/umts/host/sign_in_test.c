@@ -584,6 +584,22 @@ static void altered(void)
 	check(changed > 64 && !in, line);
 }
 
+/* A second request, for another card and not protected, while the security command for the first card's keys is out. */
+static bool cell_changing(void) { return cells[0].side[0].step == UMTS_SECURITY; }
+static bool other_in(void) { return subs[1].here[0]; }
+static void other_card(void)
+{
+	uint8_t nas[32] = {UMTS_MM, UMTS_LU_REQUEST, 0x70, 0, 0xf1, 0x10, 0, 1, 0x5f}, msg[60];
+	begin(0, NULL);
+	umts_ue_start(&phones[0], UMTS_WANT_CS, now);
+	const bool out = run(20000, cell_changing);
+	const size_t size = 9 + umts_mobile_imsi(subs[1].card.imsi, nas + 9);
+	const int n = umts_rrc_write(&(struct umts_rrc){.kind = UMTS_UPLINK_TRANSFER, .domain = UMTS_CS, .nas = nas, .nas_size = (uint16_t)size}, false, msg, sizeof(msg));
+	cells[0].link.deliver(&cells[0], UMTS_SRB_NAS, msg, (size_t)n);
+	check(out && !run(20000, other_in), "a request for another card during the security command: that card is not registered");
+	check(phones[0].side[0].registered && subs[0].here[0] && run(60000, all_free), "... the phone's own sign-in goes on, and it is released");
+}
+
 /* What only the cipher brings */
 
 static bool cell_ready(void) { return cells[0].side[0].step == UMTS_KEYS; }
@@ -691,6 +707,7 @@ int main(void)
 		strangers();
 		false_cell();
 		altered();
+		other_card();
 		trouble(), messages(), phone_calls(), data_then_call();
 		long_ones();
 		after_the_end();

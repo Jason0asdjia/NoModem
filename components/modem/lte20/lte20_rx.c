@@ -14,6 +14,7 @@
 #include <esp_sdr/dl_decode.h>
 
 #include "lte20_priv.h"
+#include "sib1_1c.h"
 
 /* Analog low-pass codes (0 widest): 40 MS/s captures, and 16 MS/s sync captures (centre 10 MHz). */
 enum { lpf_wide = 16, lpf_sync = 48 };
@@ -207,10 +208,10 @@ int lte20_rx_capture(struct lte20_cell *cell, uint32_t sf_abs, unsigned samples,
 	return 0;
 }
 
-int lte20_rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uint8_t *out, size_t cap,
+static int rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uint8_t want, uint8_t *out, size_t cap,
 		   struct lte20_control *control)
 {
-	const struct lte20_request req = {.rnti = rnti, .want = LTE20_WANT_DL};
+	const struct lte20_request req = {.rnti = rnti, .want = want};
 	struct esp_sdr_rx_span span;
 	int start;
 	int ret = lte20_rx_capture(cell, sf_abs, LTE20_SF_CAPTURE, &span, &start);
@@ -219,5 +220,21 @@ int lte20_rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uint
 	ret = lte20_control(&span, start, sf_abs % 10U, &req, control);
 	if (ret != 0) return ret;
 	if (!control->dl_found) return -ENOMSG;
+	if (control->sib1_1c) control->dl.rv = (uint8_t)sib1_1c_rv(cell->sfn0 + sf_abs / 10U);
 	return lte20_pdsch(&span, start, sf_abs % 10U, control, &control->dl, out, cap);
+}
+
+int lte20_rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uint8_t *out, size_t cap,
+		   struct lte20_control *control)
+{
+	return rx_block(cell, sf_abs, rnti, LTE20_WANT_DL, out, cap, control);
+}
+
+int lte20_rx_sib1(struct lte20_cell *cell, uint32_t sf_abs, uint8_t *out, size_t cap,
+		  struct lte20_control *control)
+{
+	uint8_t want = LTE20_WANT_DL;
+	if (sf_abs % 10U == 5 && (cell->sfn0 + sf_abs / 10U) % 2U == 0)
+		want |= LTE20_WANT_SIB1_1C;
+	return rx_block(cell, sf_abs, 0xffffU, want, out, cap, control);
 }

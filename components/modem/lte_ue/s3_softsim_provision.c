@@ -410,7 +410,7 @@ int s3_softsim_prepare_attach(uint8_t transaction, uint8_t *out, size_t capacity
 	const struct s3_lte_attach_request request = {
 		.imsi = loaded_profile.imsi, .transaction = transaction, .plmn_index = 1,
 		.eea_algorithms = S3_LTE_NAS_UE_EEA, .eia_algorithms = S3_LTE_NAS_UE_EIA,
-		.pdn_pco = true, .texts = s3_lte_texts != NULL,
+		.pdn_pco = sizeof(S3_LTE_NAS_APN) <= 1, .texts = s3_lte_texts != NULL,
 	};
 	return s3_lte_attach_srb1(&request, out, capacity);
 }

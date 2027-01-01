@@ -7,7 +7,7 @@
 
 #define NR_WIDE_CCES 17
 #define NR_WIDE_TONES (72 * NR_WIDE_CCES)
-#define NR_WIDE_BITS 60		/* of an order, at most */
+#define NR_WIDE_BITS 56		/* of an order, at most: 80 with its CRC, all that nr_polar_read() takes */
 struct nr_wide {
 	int cces;		/* the region: 6 blocks x 1 symbol each */
 	int tone0, block0;	/* its lowest tone, from the LO; its lowest block, from point A */

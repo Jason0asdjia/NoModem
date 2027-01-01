@@ -92,7 +92,11 @@ enum { S3_LTE_NAS_REPLY_BYTES = 32 };
 /* APN for the ESM Information Response (TS 24.301 6.6.1.3), dotted labels. Empty: omitted, the network applies
  * the default APN. At most 14 characters (S3_LTE_NAS_REPLY_BYTES). */
 #ifndef S3_LTE_NAS_APN
+#ifdef CONFIG_LTE_NAS_APN
+#define S3_LTE_NAS_APN CONFIG_LTE_NAS_APN
+#else
 #define S3_LTE_NAS_APN ""
+#endif
 #endif
 
 /* EMM causes for an Authentication Failure. */

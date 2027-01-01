@@ -210,16 +210,24 @@ void pss_search_at(const float *x, int n, int center, int step, int shifts, stru
 	hit->best = br;
 }
 
+/* All lags of a peak share the rotated PSS. Compute it once per CFO. */
+static void rotate_ref(int nid2, float cfo, float ref[][2])
+{
+	for (int m = 0; m < g_len; m++) {
+		const float a = two_pi * cfo * (float)m / g_fs, c = cosf(a), sn = sinf(a);
+		ref[m][0] = g_ref[nid2][m][0] * c - g_ref[nid2][m][1] * sn;
+		ref[m][1] = g_ref[nid2][m][0] * sn + g_ref[nid2][m][1] * c;
+	}
+}
+
 /* The 4 block sums of x[lag..] against reference r turned by cfo. */
-static float block_sums(const float *x, int nid2, float cfo, float s[nblk][2])
+static float block_sums(const float *x, const float ref[][2], float s[nblk][2])
 {
 	float energy = 0;
 	for (int b = 0; b < nblk; b++) {
 		float re = 0, im = 0;
 		for (int m = b * g_len / nblk; m < (b + 1) * g_len / nblk; m++) {
-			const float a = two_pi * cfo * (float)m / g_fs, c = cosf(a), sn = sinf(a);
-			const float pr = g_ref[nid2][m][0] * c - g_ref[nid2][m][1] * sn;
-			const float pi = g_ref[nid2][m][0] * sn + g_ref[nid2][m][1] * c;
+			const float pr = ref[m][0], pi = ref[m][1];
 			const float xr = x[2 * m], xi = x[2 * m + 1];
 			re += xr * pr + xi * pi; /* x conj(p) */
 			im += xi * pr - xr * pi;
@@ -242,10 +250,11 @@ void pss_refine(const float *x, int n, struct pss_cand *c)
 {
 	const float dt = (float)(g_len / nblk) / g_fs;
 	int best = -1;
-	float bm = 0, s[nblk][2];
+	float bm = 0, s[nblk][2], ref[CS_REF_LEN][2];
+	rotate_ref(c->nid2, c->cfo_hz, ref);
 	for (int l = c->pos - 2; l <= c->pos + 2; l++) {
 		if (l < 0 || l + g_len > n) continue;
-		const float m = block_metric(s, block_sums(x + 2 * l, c->nid2, c->cfo_hz, s));
+		const float m = block_metric(s, block_sums(x + 2 * l, ref, s));
 		if (m > bm) bm = m, best = l;
 	}
 	if (best < 0) {
@@ -253,22 +262,24 @@ void pss_refine(const float *x, int n, struct pss_cand *c)
 		return;
 	}
 	for (int it = 0; it < 2; it++) {
-		(void)block_sums(x + 2 * best, c->nid2, c->cfo_hz, s);
+		(void)block_sums(x + 2 * best, ref, s);
 		float re = 0, im = 0;
 		for (int b = 0; b + 1 < nblk; b++) {
 			re += s[b + 1][0] * s[b][0] + s[b + 1][1] * s[b][1];
 			im += s[b + 1][1] * s[b][0] - s[b + 1][0] * s[b][1];
 		}
 		c->cfo_hz += atan2f(im, re) / (two_pi * dt);
-		c->metric = block_metric(s, block_sums(x + 2 * best, c->nid2, c->cfo_hz, s));
+		rotate_ref(c->nid2, c->cfo_hz, ref);
+		c->metric = block_metric(s, block_sums(x + 2 * best, ref, s));
 	}
 	c->pos = best;
 }
 
 float cs_pss_peak(const float *x, int n, int nid2, float cfo_hz)
 {
-	float s[nblk][2], best = 0;
-	for (int l = 0; l + g_len <= n; l++) best = fmaxf(best, block_metric(s, block_sums(x + 2 * l, nid2, cfo_hz, s)));
+	float s[nblk][2], best = 0, ref[CS_REF_LEN][2];
+	rotate_ref(nid2, cfo_hz, ref);
+	for (int l = 0; l + g_len <= n; l++) best = fmaxf(best, block_metric(s, block_sums(x + 2 * l, ref, s)));
 	return best;
 }
 

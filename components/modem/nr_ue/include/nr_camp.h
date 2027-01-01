@@ -18,7 +18,7 @@ struct nr_camp {
 	/* nr_camp_ssb(): the listening set-up (LO near the middle of CORESET 0) and SIB1's place: this slot of 20 (from
 	 * an even frame on), the second look one slot later. */
 	struct nr_dl_slot rx;
-	int sib1_slot;
+	int sib1_slot, sib1_symbol;
 	/* nr_camp_sib1() */
 	struct nr_sib1 sib;
 	int32_t up_khz;		/* the uplink bandwidth part's lower edge */

@@ -34,12 +34,14 @@ gives you.
 | `scan` | Every 100 kHz of the FDD downlink bands the radio reaches (1840-1880, 1930-2020, 2110-2200, 2350-2360, 2620-2690 MHz); any key stops it (every `scan` form), the table then shows what it found so far |
 | `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz) or `scan 41` (TDD, 2496–2690 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
-| `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. No SIB1, so no operator name |
+| `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. |
+| `nr <MHz> sib1` | On boards with PSRAM, also try the shared receive-only downlink path (15 kHz SCS, single-symbol 48-PRB CORESET0 index 6 or 7, including symbol-2 SearchSpace0 index 11). Reports the SIB1 checksum, the operator (`PLMN`) when parsed, and whether the phone parser supports the remaining fields. |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
 | `xtal` / `xtal set <ppb>` / `xtal clear` | Show / store by hand (a value you measured, e.g. with `ppb` below and `lock`) / forget the crystal correction |
 | `selftest` | Made-up cells through the detector: should end with `0 wrong` and `0 phantoms` |
 | `diag <MHz>` | One raster point with every step of the search printed (the crystal value is not stored) |
 | `ppb <value>` | Sets the crystal correction (ppb, positive when the board's clock runs high) until the next reset, without storing it: for a board whose cells never give a MIB. A steady `lock` offset of +46.9 kHz at 2137.5 MHz is `ppb -21941` |
+| `prio on` / `prio off` | The next scans also read each cell's reselection priorities (README); any key stops. Off after a reset |
 | `gain <index>` | Fixed receive gain, an index into the radio's gain table, not dB (the start sets 40; `-1` hands it to the radio's AGC) |
 | `heap` | Free internal RAM, its low point, and the unused stack of the scan task |
 

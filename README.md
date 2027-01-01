@@ -93,6 +93,9 @@ lte> scan 1
 **No cells?** Go near a window and try `scan 3`, `scan 7` or `scan` for all bands. `selftest` tells you if the board is fine, `nr` looks
 for 5G cells, `lock 2140.0` is a live signal meter. [All commands](docs/getting-started.md#with-just-a-board-the-cell-scanner)
 
+After `prio on` a scan also reads how a cell ranks itself (SIB3), other 4G frequencies (SIB5), 3G (SIB6) and 2G (SIB7) for resting
+phones: 0 to 7, `-` for not read or not sent. Up to 10 seconds more for each cell.
+
 > **Privacy:** a scan tells where you are. Hide the cell identity and area code before you post one.
 
 ## Connect to a real network (lab)
@@ -204,3 +207,5 @@ build on it, even when it is only used over a network. Built on [srsRAN 4G](http
 [esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr), the port this project started from. DECT NR+ is tested against
 [DECT-NR-Plus-SDR](https://github.com/maximpenner/DECT-NR-Plus-SDR) by Maxim Penner (AGPL-3.0). Details:
 [third_party/README.md](third_party/README.md).
+
+**[#NoModem](https://github.com/topics/nomodem):** built something with it? Add the topic `nomodem` to your repo, and it shows up there.

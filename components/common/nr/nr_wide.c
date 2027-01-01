@@ -149,6 +149,7 @@ int nr_wide_find(const struct nr_wide *g, const int16_t *tones, int pci, int slo
 			there |= 1U << c;
 		}
 		for (int k = 0; k < 2 && g->sizes[k]; k++) {
+			if (n == 256 && g->sizes[k] > 52) continue;	/* 76 with the CRC there */
 			memset(llr, 0, 2 * (size_t)n);
 			const int16_t *x = soft + each * at;
 			for (int i = 0, e = bits < n ? n - bits : 0; i < bits;) {	/* a short message lacks the first ones */

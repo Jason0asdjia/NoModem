@@ -622,7 +622,7 @@ void msg3_real_stage_restore_rx(size_t words) { (void)words; spend(70); }
 void msg3_real_stage_capture_done(size_t words) { (void)words; st.steps -= MIN(st.steps, 2.0); }
 void msg3_real_stage_cancel(void) {}
 int msg3_real_stage_set_dmrs(unsigned n) { (void)n; spend(400); return 0; }
-int msg3_real_stage_shift_rb_deadline(int d, uint32_t t) { (void)d; (void)t; spend(100); return 0; }
+int msg3_real_stage_shift_rb_deadline(int d, uint32_t t) { (void)t; st.shift = d; spend(100); return 0; }
 void msg3_real_stage_shift_join(void) {}
 int msg3_real_fire_staged_at(uint32_t target, uint32_t f) { spend(200); return fire(target, f); }
 int lte_phy_mem_init(void) { return 0; }

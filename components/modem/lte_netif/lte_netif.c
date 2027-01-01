@@ -352,7 +352,8 @@ static bool hold_text_in(void *arg, const char *from, const char *text)
 {
 	(void)arg;
 	struct lte_event_text *const evt = calloc(1, sizeof(*evt));	/* not on the radio task's stack */
-	const bool ok = evt && strlcpy(evt->from, from, sizeof(evt->from)) && strlcpy(evt->text, text, sizeof(evt->text)) && post(LTE_EVENT_TEXT, evt, sizeof(*evt));
+	if (evt) strlcpy(evt->from, from, sizeof(evt->from)), strlcpy(evt->text, text, sizeof(evt->text));	/* either may be empty */
+	const bool ok = evt && post(LTE_EVENT_TEXT, evt, sizeof(*evt));
 	free(evt);
 	return ok;
 }

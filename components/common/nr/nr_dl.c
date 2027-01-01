@@ -143,7 +143,7 @@ int nr_dl_control(const struct nr_dl_slot *s, uint16_t rnti, enum nr_kind kind, 
 	enum { bundle = 108, all = 8 * bundle };	/* values of a bundle: 6 blocks, one precoder, one CCE */
 	int16_t *llr = (int16_t *)mem, *soft = llr + 1024, *o = soft;
 	struct ch *h = (struct ch *)(soft + all);
-	const int16_t *y = s->tones[0];
+	const int16_t *y = s->tones[s->control_symbol];
 	srsran_sequence_state_t q;
 	/* The scrambling starts anew for every message: kept for the cell. */
 	static int8_t c[all];
@@ -156,7 +156,7 @@ int nr_dl_control(const struct nr_dl_slot *s, uint16_t rnti, enum nr_kind kind, 
 		c_pci = s->pci;
 	}
 	float *v = (float *)(h + 144), sum = 0;
-	nr_pilot_sequence(&q, s->pci, s->slot, 0, s->down_prbs ? 3 * s->block0 : 0);
+	nr_pilot_sequence(&q, s->pci, s->slot, s->control_symbol, s->down_prbs ? 3 * s->block0 : 0);
 	srsran_sequence_state_gen_f(&q, 1.0f, v, 288);
 	for (int b = 0; b < 8; b++) nr_pilots(y + 144 * b + 2, v + 36 * b, 4, 18, 5, h + 18 * b);
 	float power[8] = {0};
@@ -273,11 +273,11 @@ static void block_pilots(struct nr_run *r, int i)
 static float slot_late(const struct nr_dl_slot *s, bool *quiet)
 {
 	enum { some = 48, count = 3 * NR_CORESET0_PRB };
-	const int16_t *y = s->tones[0] + 2;
+	const int16_t *y = s->tones[s->control_symbol] + 2;
 	srsran_sequence_state_t q;
 	float v[2 * some], re = 0, im = 0, all = 0;
 	struct cf before = {0, 0};
-	nr_pilot_sequence(&q, s->pci, s->slot, 0, s->down_prbs ? 3 * s->block0 : 0);
+	nr_pilot_sequence(&q, s->pci, s->slot, s->control_symbol, s->down_prbs ? 3 * s->block0 : 0);
 	for (int i = 0; i < count; i++, y += 8) {
 		const float *c = v + 2 * (i % some);
 		if (i % some == 0) srsran_sequence_state_gen_f(&q, 1.0f, v, 2 * some);
@@ -362,11 +362,12 @@ static bool ready(const struct nr_run *r, int l, bool changer)
 }
 
 /* The control symbol: the level, and the slot's time, which may need a second look: from a copy, its bank closes too soon. */
-static void first_symbol(struct nr_run *r, int16_t *room)
+static void control_tones(struct nr_run *r, int16_t *room)
 {
 	enum { more = 40 };
 	struct nr_dl_slot *s = r->s;
-	const int from = nr_symbol_end(s, 0) - 1024 * 25 / 24 - 2 * more, count = 1024 * 25 / 24 + 3 * more;
+	const int l = s->control_symbol;
+	const int from = nr_symbol_end(s, l) - 1024 * 25 / 24 - 2 * more, count = 1024 * 25 / 24 + 3 * more;
 	uint32_t *copy = (uint32_t *)r->mem;
 	const int at = (int)((s->first + (uint32_t)from) % 16384U), one = count < 16384 - at ? count : 16384 - at;
 	memcpy(copy, r->words[0] + at, 4 * (size_t)one);
@@ -374,11 +375,11 @@ static void first_symbol(struct nr_run *r, int16_t *room)
 	const uint32_t *words = copy - from, first = s->first;
 	s->first = 0;
 	nr_front_shift(s, copy + 2 * more);
-	nr_dl_tones(s, words, 0, room, s->tones[0]);
+	nr_dl_tones(s, words, l, room, s->tones[l]);
 	r->late = slot_late(s, &r->quiet);
 	if (fabsf(r->late) > 3 && fabsf(r->late) <= NR_LATE) {	/* more: for the next slot */
 		s->start += (int)lroundf(r->late);
-		nr_dl_tones(s, words, 0, room, s->tones[0]);	/* the control channel bears more, the frequency does not */
+		nr_dl_tones(s, words, l, room, s->tones[l]);	/* the control channel bears more, the frequency does not */
 	}
 	s->first = first;
 }
@@ -391,12 +392,13 @@ enum nr_step nr_run_step(struct nr_run *r, int16_t *room, bool tones_only)
 	bool over = false;
 	if (!(done >> control & 1)) {
 		/* The control channel first; then the symbols any block may use. */
-		if (!(claimed >> control & 1) && (done & 1) && !tones_only) job = control;
-		for (int l = 0; l < 14 && job < 0; l = l ? l + 1 : r->s->first_pilot) {
-			if (l && (r->look || !(done & 1))) break;	/* the first one sets level and time */
-			if (!l && tones_only) continue;	/* several transforms' time */
-			if (!(claimed >> l & 1) && ready(r, l, tones_only)) job = l;
-		}
+		const int l = r->look ? 0 : r->s->control_symbol;
+		if (done >> l & 1) {
+			if (!(claimed >> control & 1) && !tones_only) job = control;
+			/* Once the control tones have fixed the timing, prefetch likely data symbols. */
+			for (int k = r->s->first_pilot; !r->look && k < 14 && job < 0; k++)
+				if (!(claimed >> k & 1) && ready(r, k, tones_only)) job = k;
+		} else if (!(claimed >> l & 1) && !tones_only && ready(r, l, false)) job = l;
 	} else if (r->found && d->tbs && r->soft) {
 		over = true;
 		for (int l = d->symbol; l < r->until && job < 0; l++) {
@@ -428,7 +430,7 @@ enum nr_step nr_run_step(struct nr_run *r, int16_t *room, bool tones_only)
 		r->found = r->look(r), plan(r);
 		__atomic_fetch_or(&r->claimed, 1L << control, __ATOMIC_SEQ_CST);
 		__atomic_fetch_or(&r->done, 1L << control, __ATOMIC_SEQ_CST);
-	} else if (job == 0 && !(done >> control & 1)) first_symbol(r, room);	/* a known block has no control pilots to tell the time by */
+	} else if (job == r->s->control_symbol && !(done >> control & 1)) control_tones(r, room);	/* a known block has no control pilots to tell the time by */
 	else if (job < control) nr_dl_tones(r->s, r->words[job], job, room, r->s->tones[job]);
 	else if (job == control) r->found = (!r->quiet || r->kind == NR_SI) && nr_dl_control(r->s, r->rnti, r->kind, r->mem, &r->d), plan(r);
 	else if (job < bits0) block_pilots(r, job - pilots0);
@@ -473,21 +475,21 @@ static struct cf pilot_at(const struct nr_run *r, int l, int k, const float *v)
 	return (struct cf){(float)y[0] * v[0] + (float)y[1] * v[1], (float)y[1] * v[0] - (float)y[0] * v[1]};
 }
 
-/* The turn from symbol la to lb (0: the control channel) by their pilots, in Hz; *wraps: at which the reading repeats, 0: too weak to tell. */
-static float turn(const struct nr_run *r, int la, int lb, float *wraps)
+/* The turn from symbol la to lb by their pilots, in Hz; *wraps: at which the reading repeats, 0: too weak to tell. */
+static float turn(const struct nr_run *r, int la, int lb, bool from_control, float *wraps)
 {
 	const struct nr_dl_slot *s = r->s;
 	const int from = 3 * r->d.prb, count = 3 * r->d.prbs;
 	srsran_sequence_state_t a, b;
-	if (la) block_sequence(r, la, &a);
-	else nr_pilot_sequence(&a, s->pci, s->slot, 0, (s->down_prbs ? 3 * s->block0 : 0) + from);
+	if (!from_control) block_sequence(r, la, &a);
+	else nr_pilot_sequence(&a, s->pci, s->slot, la, (s->down_prbs ? 3 * s->block0 : 0) + from);
 	block_sequence(r, lb, &b);
 	float re = 0, im = 0, pa = 0, pb = 0;
 	for (int i = from; i < from + count; i++) {	/* every fourth tone */
 		float u[4], v[4];
-		srsran_sequence_state_gen_f(&a, 1.0f, u, la ? 4 : 2);
+		srsran_sequence_state_gen_f(&a, 1.0f, u, from_control ? 2 : 4);
 		srsran_sequence_state_gen_f(&b, 1.0f, v, 4);
-		const struct cf x = pilot_at(r, la, la ? 4 * i : 4 * i + 1, u), y = pilot_at(r, lb, 4 * i, v);
+		const struct cf x = pilot_at(r, la, 4 * i + from_control, u), y = pilot_at(r, lb, 4 * i, v);
 		re += y.re * x.re + y.im * x.im, im += y.im * x.re - y.re * x.im;
 		pa += x.re * x.re + x.im * x.im, pb += y.re * y.re + y.im * y.im;
 	}
@@ -503,10 +505,13 @@ float nr_run_offset(struct nr_run *r, int16_t *room)
 	float wraps, far;
 	if (!r->found || r->d.uplink || !n || (r->look && (n < 2 || !r->soft))) return 0;	/* a wide control region's tones are not kept */
 	if (!r->soft) nr_dl_tones(r->s, r->words[first], first, room, r->s->tones[first]);
-	if (!r->soft || n < 2) return turn(r, 0, first, &wraps);
+	if (!r->soft || n < 2) {
+		const int l = r->s->control_symbol;
+		return first == l ? 0 : turn(r, l, first, true, &wraps);
+	}
 	/* Two pilot symbols of the block, which went out alike. The nearest two tell within +-1.4 kHz, the farthest more exactly but +-0.8 kHz. */
-	const float near = turn(r, first, r->pilot[1], &wraps);
+	const float near = turn(r, first, r->pilot[1], false, &wraps);
 	if (n < 3 || !wraps) return near;
-	const float fine = turn(r, first, r->pilot[n - 1], &far);
+	const float fine = turn(r, first, r->pilot[n - 1], false, &far);
 	return far ? fine + far * roundf((near - fine) / far) : near;
 }

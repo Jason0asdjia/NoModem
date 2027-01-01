@@ -57,6 +57,7 @@ int sib1_cell(const uint8_t *b, int size, struct sib1_info *out)
 	out->tdd = (optional & 2) != 0;
 	out->tdd_config = out->tdd_ssp = -1;
 	if (bad) return -1;
+	out->schedule_at = pos;
 	/* schedulingInfoList (1..32) of si-Periodicity (7 values), sib-MappingInfo (0..31) of SIB-Type (16 values and an
 	 * extension marker), then tdd-Config: subframeAssignment (7 values), specialSubframePatterns (9). */
 	const int nsi = (int)bits(b, size, &pos, 5, &bad) + 1;

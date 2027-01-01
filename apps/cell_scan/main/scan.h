@@ -18,6 +18,7 @@ struct sib1_info {
 	unsigned tac, cell_id;
 	bool barred, tdd;
 	int tdd_config, tdd_ssp; /* TDD: UL/DL configuration 0..6 and special subframe pattern 0..8; else -1 */
+	int schedule_at; /* the bit of SIB1 where its schedulingInfoList starts */
 };
 int sib1_cell(const uint8_t *b, int size, struct sib1_info *out);
 
@@ -34,6 +35,7 @@ struct cell {
 	bool sib1;
 	bool sib1_no_mem; /* 15/20 MHz: no memory for the decoder (no PSRAM) */
 	struct sib1_info si;
+	uint8_t prio[4]; /* `prio on`: 1 + the cell reselection priority of SIB3, 5, 6 and 7; 0: not read, or none in it */
 };
 
 #define SCAN_CELLS_MAX 32
@@ -47,6 +49,18 @@ void scan_lock(int32_t khz, int pci, int shifts);
 void scan_selftest(void);
 /* Non-zero: the scan prints each burst (power, PSS per root), each SSS verdict and each MIB try (`diag`). */
 extern int scan_diag;
+/* The frames of the cell just read: frame c->sfn starts at cycle frame_start. */
+struct scan_clock {
+	uint64_t frame_start;
+	struct esp_sdr_rx_burst *b;
+	struct lte20_cell *wide;	/* a 15 or 20 MHz cell, else NULL */
+};
+/* The system information message in subframe ms from frame_start on (at least 3 ms ahead): its bytes, or 0 or less. */
+int scan_si(const struct scan_clock *clock, uint32_t ms, uint8_t *out, size_t size);
+/* si_prio_read (si_prio.c) reads the priorities into c->prio, 10 s at most; true: a key was pressed. scan_prio is called
+ * after each SIB1 of a scan: NULL, or si_prio_read after `prio on`. */
+typedef bool scan_prio_fn(struct cell *c, const uint8_t *sib1, int size, const struct scan_clock *clock);
+extern scan_prio_fn *scan_prio, si_prio_read;
 /* Memory and the PHY worker. mem: SCAN_FLOATS of the caller's, aligned to 8 bytes, or NULL (the heap). 0 or -errno. */
 #define SCAN_FLOATS (CS_PSS_FLOATS + 4 * 1024 + CS_PSS_REFS)
 int scan_init(float *mem);

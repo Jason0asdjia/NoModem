@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
 #include <esp_sdr/esp_sdr.h>
@@ -24,7 +25,8 @@ struct key {
 	uint8_t zone, rapid;
 };
 enum { version = 0x3152504eU, bytes = PRACH_GEN_WORDS * 4, erase = (bytes + sizeof(struct key) + 4095) & ~4095 };
-static const uint32_t *stored;	/* the partition, mapped */
+static uint32_t *ram_stored;	/* PSRAM fallback when no "prach" flash partition exists */
+static const uint32_t *stored;	/* the partition, mapped, or ram_stored */
 
 struct writer {
 	const esp_partition_t *p;
@@ -35,8 +37,13 @@ static int put(const uint32_t *words, unsigned count, void *arg)
 {
 	struct writer *w = arg;
 	const size_t size = count * sizeof(*words);
+	if (w->at + size > bytes) return -ENOSPC;
 	w->crc = esp_rom_crc32_le(w->crc, (const uint8_t *)words, size);
 	w->at += size;
+	if (!w->p) {
+		memcpy((uint8_t *)ram_stored + (w->at - size), words, size);
+		return 0;
+	}
 	return esp_partition_write(w->p, w->at - size, words, size) == ESP_OK ? 0 : -EIO;
 }
 
@@ -46,20 +53,30 @@ int nr_access_prepare(struct nr_air *l, int rapid)
 	const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "prach");
 	esp_partition_mmap_handle_t handle;
 	const void *map;
-	if (rapid < 0 || rapid >= s->preambles || !p || p->size < erase) return -EINVAL;
+	if (rapid < 0 || rapid >= s->preambles) return -EINVAL;
+	if (p && p->size < erase) return -EINVAL;
 	if (!stored) {
-		if (esp_partition_mmap(p, 0, erase, ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK) return -EIO;
-		stored = map;
+		if (p) {
+			if (esp_partition_mmap(p, 0, erase, ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK) return -EIO;
+			stored = map;
+		} else {
+			ram_stored = heap_caps_calloc(1, erase, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+			if (!ram_stored) return -EINVAL;
+			stored = ram_stored;
+		}
 	}
 	const struct key *have = (const void *)(stored + PRACH_GEN_WORDS);
 	struct key want = {version, have->crc, (uint16_t)s->prach_root, (uint8_t)s->prach_zone, (uint8_t)rapid};
 	if (!memcmp(have, &want, sizeof(want)) && esp_rom_crc32_le(0, (const uint8_t *)stored, bytes) == have->crc) return 0;
 	struct writer w = {.p = p};
 	/* The generator works in banks 2 and 1, side by side. */
-	int rc = esp_partition_erase_range(p, 0, erase) == ESP_OK ? 0 : -EIO;
+	int rc = !p ? 0 : (esp_partition_erase_range(p, 0, erase) == ESP_OK ? 0 : -EIO);
 	if (rc == 0) rc = prach_gen((struct prach_work *)esp_sdr_rx_ring_bank(2), want.root, want.zone, want.rapid, put, &w);
 	want.crc = w.crc;
-	if (rc == 0 && esp_partition_write(p, bytes, &want, sizeof(want)) != ESP_OK) rc = -EIO;
+	if (rc == 0) {
+		if (!p) memcpy((uint8_t *)ram_stored + bytes, &want, sizeof(want));
+		else if (esp_partition_write(p, bytes, &want, sizeof(want)) != ESP_OK) rc = -EIO;
+	}
 	return rc || memcmp(have, &want, sizeof(want)) ? rc ? rc : -EIO : 0;
 }
 

@@ -44,17 +44,83 @@ static bool tones(const float *x, int n, float t, float cfo, float y[62][2])
 	if (i0 < 0 || i0 + CS_PSS_LEN > n) return false;
 	for (int k = 0; k < 62; k++) {
 		const float f = (cs_tone_hz(k) + cfo) / CS_FS;
-		float re = 0, im = 0;
+		/* One oscillator per tone. Restart after 67 samples, including the fractional start. */
+		const float step = -two_pi * f, angle = step * ((float)i0 - t);
+		const float cr = cosf(step), ci = sinf(step);
+		float re = 0, im = 0, c = cosf(angle), s = sinf(angle);
 		for (int m = 0; m < CS_PSS_LEN; m++) {
-			const float a = -two_pi * f * ((float)(i0 + m) - t), c = cosf(a), s = sinf(a);
 			const float xr = x[2 * (i0 + m)], xi = x[2 * (i0 + m) + 1];
 			re += xr * c - xi * s;
 			im += xr * s + xi * c;
+			const float next = c * cr - s * ci;
+			s = c * ci + s * cr;
+			c = next;
 		}
 		y[k][0] = re;
 		y[k][1] = im;
 	}
 	return true;
+}
+
+/* The 31 cyclic shifts of s are the non-constant Walsh functions after
+ * permuting n by five consecutive bits of s. A length-32 transform (zero
+ * at index 0) gives all shifts. The shift masks obey the same recurrence
+ * as s. Correlate even tones once and odd tones once per z shift. */
+static void transform(float a[32][2])
+{
+	for (int step = 1; step < 32; step *= 2) {
+		for (int base = 0; base < 32; base += 2 * step) {
+			for (int j = base; j < base + step; j++) {
+				const int k = j + step;
+				for (int part = 0; part < 2; part++) {
+					const float x = a[j][part], y = a[k][part];
+					a[j][part] = x + y;
+					a[k][part] = x - y;
+				}
+			}
+		}
+	}
+}
+
+static void match_sss(const float *zr, const float *zi, float energy, int root, int layout, struct sss_hit *hit)
+{
+	int8_t s[31], c[31], z[31];
+	unsigned char mask[31] = {1, 2, 4, 8, 16};
+	float corr[9][32][2] = {0};
+	msequences(s, c, z);
+	for (int i = 0; i < 26; i++) mask[i + 5] = mask[i + 2] ^ mask[i];
+	for (int n = 0; n < 31; n++) {
+		int pos = 0;
+		for (int j = 0; j < 5; j++) pos |= (s[(n + j) % 31] < 0) << j;
+		const int even = c[(n + root) % 31], odd = c[(n + root + 3) % 31];
+		corr[0][pos][0] = even * zr[2*n];
+		corr[0][pos][1] = even * zi[2*n];
+		for (int j = 0; j < 8; j++) {
+			const int sign = odd * z[(n + j) % 31];
+			corr[j + 1][pos][0] = sign * zr[2*n + 1];
+			corr[j + 1][pos][1] = sign * zi[2*n + 1];
+		}
+	}
+	for (int j = 0; j < 9; j++) transform(corr[j]);
+	for (int nid1 = 0; nid1 < 168; nid1++) {
+		const int q1 = nid1 / 30, q = (nid1 + q1 * (q1 + 1) / 2) / 30, m = nid1 + q * (q + 1) / 2;
+		const int m0 = m % 31, m1 = (m0 + m / 31 + 1) % 31;
+		for (int sf = 0; sf < 2; sf++) {
+			const int a = sf ? m1 : m0, b = sf ? m0 : m1;
+			const float *e = corr[0][mask[a]], *o = corr[1 + a % 8][mask[b]];
+			const float re = e[0] + o[0], im = e[1] + o[1];
+			const float v = (re * re + im * im) / (62.0f * energy);
+			if (v > hit->metric) {
+				hit->second = hit->metric;
+				hit->metric = v;
+				hit->nid1 = nid1;
+				hit->sf = 5 * sf;
+				hit->layout = (enum cs_layout)layout;
+			} else if (v > hit->second) {
+				hit->second = v;
+			}
+		}
+	}
 }
 
 void sss_detect(const float *x, int n, const struct pss_cand *pss, struct sss_hit *hit)
@@ -78,24 +144,7 @@ void sss_detect(const float *x, int n, const struct pss_cand *pss, struct sss_hi
 			energy += zr[k] * zr[k] + zi[k] * zi[k];
 		}
 		if (energy <= 0) continue;
-		for (int nid1 = 0; nid1 < 168; nid1++) {
-			for (int sf = 0; sf < 2; sf++) {
-				int8_t d[62];
-				cs_sss_values(nid1, pss->nid2, sf, d);
-				float re = 0, im = 0;
-				for (int k = 0; k < 62; k++) re += d[k] * zr[k], im += d[k] * zi[k];
-				const float v = (re * re + im * im) / (62.0f * energy);
-				if (v > hit->metric) {
-					hit->second = hit->metric;
-					hit->metric = v;
-					hit->nid1 = nid1;
-					hit->sf = 5 * sf;
-					hit->layout = (enum cs_layout)layout;
-				} else if (v > hit->second) {
-					hit->second = v;
-				}
-			}
-		}
+		match_sss(zr, zi, energy, pss->nid2, layout, hit);
 	}
 }
 

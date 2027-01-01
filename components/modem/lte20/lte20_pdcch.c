@@ -13,6 +13,7 @@
 #include "esp_sdr/dl_decode.h"
 #include "lte_phy_internal.h"
 #include "lte20_priv.h"
+#include "sib1_1c.h"
 
 enum {
 	dci_max = 51 + 16,                /* the longest: format 2 at 100 PRB, two ports */
@@ -720,6 +721,31 @@ int lte20_control(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 		}
 	}
 	dci2_take(&job, req, out);
+#if CONFIG_LTE_PHY_ANY_CELL
+	/* The scanner knows this is SIB1. Keep the 1A path first. For 1C,
+	 * reuse the inactive format 2 ordering table after the worker joins.
+	 * 36.212 5.3.3.1.4: gap, RIV (8 or 9 bits) and 5-bit TBS index. */
+	if (!out->dl_found && req->rnti == 0xffffU && !l20_tdd && sf == 5U &&
+	    (req->want & LTE20_WANT_SIB1_1C) && want_dl) {
+		const int width = (int)sib1_1c_width(L20_NPRB);
+		if (width != 0) rate_order(width + 16, s->order[1]);
+		for (int i = 0; width != 0 && i < n; i++) {
+			uint8_t bits[dci_max];
+			uint16_t mask;
+			const int first = list[i].cce, level = list[i].level;
+
+			if (!powered(s, first, level) || !decode(s, first, level, width, bits, &mask, l20.trace) ||
+			    mask != 0xffffU) continue;
+			struct lte20_dl_grant g = {.rnti = mask, .modulation = 2};
+
+			if (!sib1_1c_map(L20_NPRB, field(bits, width), g.prb, &g.tbs) || !prb_done(&g)) continue;
+			out->dl = g;
+			out->sib1_1c = true;
+			out->dl_found = true;
+			break;
+		}
+	}
+#endif
 	pusch_arena_rewind(mark);
 	return 0;
 }

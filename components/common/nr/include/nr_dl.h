@@ -28,6 +28,7 @@ struct nr_dl_slot {
 	int count, start;	/* words of the capture at 16 MS/s; the slot's first sample at 15.36 MS/s */
 	uint32_t first;		/* word 0's place in the ring of ESP_SDR_RX_RING words */
 	int pci, slot;
+	int control_symbol;	/* the narrow control region's OFDM symbol */
 	int32_t lo_khz;
 	float cfo_hz, dc_i, dc_q;	/* to take away */
 	int shift;		/* the samples x 32 << shift (nr_front_level()) */
@@ -64,14 +65,14 @@ struct nr_dci {
 	float strength, level;	/* its pilots' power: over the noise around them, and as such (full scale: 1); 0: not measured */
 	uint8_t bits[NR_DCI_BITS];
 };
-/* A DCI with this RNTI, on 8 or 4 CCEs: 1, or 0. Needs the tones of symbol 0. */
+/* A DCI with this RNTI, on 8 or 4 CCEs: 1, or 0. Needs the tones of the control symbol. */
 int nr_dl_control(const struct nr_dl_slot *s, uint16_t rnti, enum nr_kind kind, uint8_t *mem, struct nr_dci *d);
 
 /* A slot as jobs for both cores while it arrives: each call of nr_run_step() does one that can be done now. The caller fills in
  * s, rnti, kind, words, soft (cleared before the first copy) and mem, zeroes the rest, and moves arrived on. */
 #define NR_LATE 32	/* a prefix has 72, and a ring changes its bank in the middle of one */
 struct nr_run {
-	struct nr_dl_slot *s;	/* the slot's first symbol sets shift, and moves start by up to NR_LATE */
+	struct nr_dl_slot *s;	/* the control symbol sets shift, and moves start by up to NR_LATE */
 	uint16_t rnti;
 	enum nr_kind kind;
 	const uint32_t *words[14];	/* the bank symbol l lies in */

@@ -3,6 +3,7 @@
  * sequence, zero correlation zone and RAPID, once per change, then sent from flash like a built-in table. */
 #include <string.h>
 
+#include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
 
@@ -24,7 +25,8 @@ enum {
 _Static_assert(sizeof(struct prach_work) <= 2U * 65536U, "the work area fits TX banks 2 and 1");
 
 static const esp_partition_t *partition;
-static const uint32_t *stored;	/* the partition, mapped */
+static uint32_t *ram_stored;	/* PSRAM fallback when no "prach" flash partition exists */
+static const uint32_t *stored;	/* the partition, mapped, or ram_stored */
 static bool crc_bad;		/* the stored words do not match the key's checksum */
 static bool write_failed;	/* no second erase after a failed write (until reset) */
 static const size_t chunk_len[3] = {16380, 16380, 3365};
@@ -37,15 +39,25 @@ const struct lte_prach_fixture *lte_prach_preamble(struct lte_ue *ue)
 	esp_partition_mmap_handle_t handle;
 	const void *map;
 	partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "prach");
-	if (!partition || partition->size < prach_erase ||
-	    esp_partition_mmap(partition, 0, prach_erase, ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK) {
-		lte_error(ue, "rach: no \"prach\" flash partition (partitions.csv)");
-		return NULL;
+	if (partition) {
+		if (partition->size < prach_erase ||
+		    esp_partition_mmap(partition, 0, prach_erase, ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK) {
+			lte_error(ue, "rach: invalid \"prach\" flash partition (partitions.csv)");
+			return NULL;
+		}
+		stored = map;
+		const struct prach_key *key = (const void *)(stored + PRACH_GEN_WORDS);
+		/* Once per boot, before any radio timing. */
+		crc_bad = esp_rom_crc32_le(0, (const uint8_t *)stored, prach_bytes) != key->crc;
+	} else {
+		ram_stored = heap_caps_calloc(1, prach_erase, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+		if (!ram_stored) {
+			lte_error(ue, "rach: no \"prach\" flash partition (partitions.csv) and no PSRAM");
+			return NULL;
+		}
+		stored = ram_stored;
+		crc_bad = true;
 	}
-	stored = map;
-	const struct prach_key *key = (const void *)(stored + PRACH_GEN_WORDS);
-	/* Once per boot, before any radio timing. */
-	crc_bad = esp_rom_crc32_le(0, (const uint8_t *)stored, prach_bytes) != key->crc;
 	for (unsigned i = 0; i < 3; i++) chunks[i] = stored + 16380U * i;
 	return &preamble;
 }
@@ -58,9 +70,17 @@ struct prach_writer {
 static int prach_write(const uint32_t *words, unsigned count, void *arg)
 {
 	struct prach_writer *w = arg;
-	const esp_err_t err = esp_partition_write(partition, w->at, words, count * sizeof(*words));
-	w->crc = esp_rom_crc32_le(w->crc, (const uint8_t *)words, count * sizeof(*words));
-	w->at += count * sizeof(*words);
+	const size_t bytes = count * sizeof(*words);
+	if (w->at + bytes > prach_bytes) return -ENOSPC;
+	if (ram_stored) {
+		memcpy((uint8_t *)ram_stored + w->at, words, bytes);
+		w->crc = esp_rom_crc32_le(w->crc, (const uint8_t *)words, bytes);
+		w->at += bytes;
+		return 0;
+	}
+	const esp_err_t err = esp_partition_write(partition, w->at, words, bytes);
+	w->crc = esp_rom_crc32_le(w->crc, (const uint8_t *)words, bytes);
+	w->at += bytes;
 	return err == ESP_OK ? 0 : -EIO;
 }
 
@@ -77,10 +97,13 @@ int phy10_prach_prepare(struct lte_ue *ue, unsigned root, unsigned zcz, unsigned
 	if (!b1 || !b2 || b2 + n2 != b1) return -ENOMEM;
 	lte_print(ue, "rach: making the preamble for root %u, zone %u, RAPID %u", root, zcz, rapid);
 	struct prach_writer w = {0};
-	int ret = esp_partition_erase_range(partition, 0, prach_erase) == ESP_OK ? 0 : -EIO;
+	int ret = ram_stored ? 0 : (esp_partition_erase_range(partition, 0, prach_erase) == ESP_OK ? 0 : -EIO);
 	if (ret == 0) ret = prach_gen((struct prach_work *)b2, root, zcz, rapid, prach_write, &w);
 	want.crc = w.crc;
-	if (ret == 0 && esp_partition_write(partition, prach_bytes, &want, sizeof(want)) != ESP_OK) ret = -EIO;
+	if (ret == 0) {
+		if (ram_stored) memcpy((uint8_t *)ram_stored + prach_bytes, &want, sizeof(want));
+		else if (esp_partition_write(partition, prach_bytes, &want, sizeof(want)) != ESP_OK) ret = -EIO;
+	}
 	/* Read back through the mapping (the write flushed its cache lines). */
 	if (ret == 0 && (esp_rom_crc32_le(0, (const uint8_t *)stored, prach_bytes) != w.crc ||
 			 memcmp(key, &want, sizeof(want)) != 0)) ret = -EIO;

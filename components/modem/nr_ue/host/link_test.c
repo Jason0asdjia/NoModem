@@ -104,6 +104,10 @@ int main(int n, char **v)
 	/* What the MIB says; the SSB's centre lies 10 tones under the carrier's. */
 	struct nr_camp c = {.ssb_khz = NR_GNB_DL_MHZ * 1000 - 150, .pci = gnb.pci, .kssb = gnb.kssb, .coreset0 = nr_gnb_coreset0, .ss0 = 6, .first_pilot = 2};
 	if (bytes < 0 || nr_camp_ssb(&c) || c.sib1_slot != nr_gnb_sib1_slot) return printf("the SSB says something else\n"), 1;
+	struct nr_camp s2 = c;
+	s2.ss0 = 11;
+	if (nr_camp_ssb(&s2) || s2.sib1_symbol != 2 || nr_camp_sib1(&s2, sib1, bytes) == 0)
+		return printf("SS0 11 was not refused by nr_camp_sib1()\n"), 1;
 	for (int t = 0; t < rounds; t++) {
 		if (air_slot(NR_SI, 0, c.sib1_slot, 0xffff, 1, sib1, bytes, air) < 0) return printf("no SIB1\n"), 1;
 		if (listen(&c, c.sib1_slot, 0xffff, NR_SI, &r, out, 576) && !memcmp(out, sib1, (size_t)bytes) && !nr_camp_sib1(&c, out, r.d.tbs / 8)) good[0]++;

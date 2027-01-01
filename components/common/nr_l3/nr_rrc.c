@@ -528,10 +528,10 @@ void nr_sib1_choose(struct nr_sib1 *s, int i)
 int nr_sib1_parse(const uint8_t *data, size_t bytes, struct nr_sib1 *s)
 {
 	struct sib1_walk x = {.s = s};
-	struct walk w = {.in = {.bytes = data, .bits = 8 * bytes}, .sib1 = &x, .hit = sib1_hit};
+	struct walk w = {.in = {.bytes = data, .bits = 8 * bytes, .pos = 2}, .sib1 = &x, .hit = sib1_hit};
 	memset(s, 0, sizeof(*s));
 	s->most_dbm = 23;
-	if (rrc_read(&w.in, 2) != 1) return -1;	/* c1, SIB1 */
+	if (!nr_sib1_message(data, bytes)) return -1;
 	(void)describe(&w, nr_asn + NR_ASN_SIB1 - described, 0);
 	nr_sib1_choose(s, 0);
 	return x.bad || !s->down.prbs || w.in.truncated ? -1 : 0;

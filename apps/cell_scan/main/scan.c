@@ -49,6 +49,8 @@ int scan_init(float *mem)
 }
 
 int scan_diag;
+scan_prio_fn *scan_prio;
+static bool key_pressed;	/* while scan_prio read */
 
 int scan_tune(int32_t khz)
 {
@@ -247,6 +249,17 @@ static int read_mib(struct cell *c, uint64_t *frame_start, struct esp_sdr_rx_bur
 }
 
 #if CONFIG_LTE_PHY_ANY_CELL /* else (the 20 MHz phone's search) up to the MIB: the 10 MHz SIB1 decoder is built for one cell */
+int scan_si(const struct scan_clock *clock, uint32_t ms, uint8_t *out, size_t size)
+{
+	struct lte20_control control;
+	if (clock->wide) return lte20_rx_block(clock->wide, ms, 0xffff, out, size, &control);
+	const int64_t cycles = (int64_t)ms * cyc_ms; /* the cell's; the board's crystal is off by ppb */
+	int start;
+	if (capture_sf(clock->frame_start + (uint64_t)(cycles + cycles * esp_sdr_get_freq_corr_ppb() / 1000000000), clock->b,
+		       &start, NULL) != 0) return -EIO;
+	return esp_sdr_si_from_capture(clock->b->words, (int)clock->b->count, start, (int)(ms % 10U), out, size);
+}
+
 /* SIB1: subframe 5 of even frames. */
 static void read_sib1(struct cell *c, uint64_t frame_start, struct esp_sdr_rx_burst *b)
 {
@@ -278,6 +291,7 @@ static void read_sib1(struct cell *c, uint64_t frame_start, struct esp_sdr_rx_bu
 			  attempt, len, start, cfi, pcfich, sf, coh);
 		}
 		c->sib1 = parsed == 0;
+		if (c->sib1 && scan_prio) key_pressed |= scan_prio(c, payload, len, &(struct scan_clock){frame_start, b, NULL});
 	}
 }
 
@@ -299,10 +313,11 @@ static void read_sib1_20(struct cell *c, uint64_t frame_start, float cfo, bool t
 		const uint32_t sf = lte20_rx_next(&cell, 20, (unsigned)(c->sfn % 2) * 10U + 5U, 2000);
 		struct lte20_control control = {0};
 		uint8_t payload[256];
-		const int len = lte20_rx_block(&cell, sf, 0xffff, payload, sizeof(payload), &control);
+		const int len = lte20_rx_sib1(&cell, sf, payload, sizeof(payload), &control);
 		if (scan_diag) {
 			P("diag   SIB1 20 MHz try %d: %d (CFI %d, PCFICH %.2f, SNR %.1f dB)", attempt, len, control.cfi,
 			  control.pcfich_quality, control.snr_db);
+			if (control.sib1_1c) P(" DCI 1C, %u PRB, RV %u", control.dl.nprb, control.dl.rv);
 			if (tdd) P(" TDD m_i %d", m);
 			P("\n");
 		}
@@ -313,6 +328,7 @@ static void read_sib1_20(struct cell *c, uint64_t frame_start, float cfo, bool t
 			  m_sf5[c->si.tdd_config], m_sf5[c->si.tdd_config] == m ? ", as decoded" : ", decoded with another",
 			  c->si.tdd_ssp);
 		}
+		if (c->sib1 && scan_prio) key_pressed |= scan_prio(c, payload, len, &(struct scan_clock){frame_start, NULL, &cell});
 		if (len == -ENOMEM) {
 			c->sib1_no_mem = true;
 			break;
@@ -436,7 +452,7 @@ static bool scan_stop(int32_t khz, int n, int max)
 	if (n >= max)
 		P("scan: the cell table is full (%d cells): stopped at %ld.%ld MHz\n", max, (long)(khz / 1000),
 		  (long)(khz % 1000 / 100));
-	else if (sdr_console_getc() >= 0)
+	else if (key_pressed || sdr_console_getc() >= 0)
 		P("scan: stopped at %ld.%ld MHz (key pressed)\n", (long)(khz / 1000), (long)(khz % 1000 / 100));
 	else
 		return false;
@@ -448,6 +464,7 @@ int scan_run(const int32_t (*ranges)[2], int nranges, int step, int shifts, stru
 	const int64_t t = esp_timer_get_time();
 	int n = 0, points = 0, unreachable = 0, uncaptured = 0;
 	bool stopped = false;
+	key_pressed = false;
 	while (sdr_console_getc() >= 0) { /* what is left of the command line */
 	}
 	for (int r = 0; r < nranges && !stopped; r++) {
@@ -506,6 +523,8 @@ int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which)
 	if (scan_tune(c.khz) != 0) return -1;
 	int32_t v[4];
 	int got = 0;
+	scan_prio_fn *const prio = scan_prio;
+	scan_prio = NULL; /* read already */
 	for (int k = 0; k < 6 && got < 4; k++) {
 		struct cell f[6];
 		const int m = pss_round(3, f, 6);
@@ -516,6 +535,7 @@ int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which)
 			if (f[i].xtal_ok) v[got++] = f[i].ppb;
 		}
 	}
+	scan_prio = prio;
 	if (got == 0) return -1;
 	for (int i = 1; i < got; i++) /* the median */
 		for (int j = i; j > 0 && v[j] < v[j - 1]; j--) {
@@ -582,6 +602,7 @@ static void plmns(const struct cell *c, char *s, size_t size)
 void scan_print(const struct cell *c, int n)
 {
 	const struct cell *const base = c;
+	static const uint8_t prio_sib[4] = {3, 5, 6, 7};
 	P("\n   MHz   band  PCI  type  width   ports  signal (dB, relative)  SNR (dB)  details\n");
 	for (int i = 0; i < n; i++, c++) {
 		char details[160] = ""; /* PLMNs (63), TAC, cell, barred, TDD config */
@@ -605,6 +626,11 @@ void scan_print(const struct cell *c, int n)
 			snprintf(details, sizeof(details), "details: 2- and 4-port cells only for now");
 		} else {
 			snprintf(details, sizeof(details), "no SIB1 (weak?)");
+		}
+		for (int k = 0; c->sib1 && scan_prio && k < 4; k++) {
+			const size_t at = strlen(details);
+			snprintf(details + at, sizeof(details) - at, "%s SIB%d %c", k ? "" : " prio", prio_sib[k],
+				 c->prio[k] ? '0' + c->prio[k] - 1 : '-');
 		}
 		char width[24] = "-";
 		if (c->nprb) snprintf(width, sizeof(width), "%g MHz", c->nprb == 6 ? 1.4 : c->nprb / 5.0);
@@ -630,6 +656,8 @@ void scan_print(const struct cell *c, int n)
 			       x->si.barred ? "true" : "false");
 		if (x->sib1 && x->si.tdd_config >= 0)
 			P(",\"tdd_config\":%d,\"tdd_ssp\":%d", x->si.tdd_config, x->si.tdd_ssp);
+		for (int k = 0; k < 4; k++)
+			if (x->prio[k]) P(",\"prio_sib%d\":%d", prio_sib[k], x->prio[k] - 1);
 		P("}\n");
 	}
 }

@@ -54,6 +54,19 @@ int main(void)
 				}
 				cases++;
 			}
+	/* Exercise every LTE identity and both half frames. The synthetic
+	 * symbol generator still uses the explicit 62-sign sequence. */
+	for (int pci = 0; pci < 504; pci++)
+		for (int sf = 0; sf <= 5; sf += 5) {
+			const float cfo = ((pci % 5) - 2) * 8700.0f;
+			cs_synth_words(words, N, AT, pci, sf, cfo, 100, 8, &seed);
+			if (!search(&id) || id.pci != pci || id.sss.sf != sf || id.sss.layout != CS_FDD_NORMAL ||
+			    fabsf(id.pss.cfo_hz - cfo) >= 1500) {
+				fprintf(stderr, "miss: sf %d PCI %d\n", sf, pci);
+				bad++;
+			}
+			cases++;
+		}
 	for (int i = 0; i < 10; i++) {
 		cs_synth_words(words, N, 0, 0, 0, 0, 0, 80, &seed);
 		bad += search(&id);

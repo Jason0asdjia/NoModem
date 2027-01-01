@@ -67,6 +67,7 @@ int lte20_cell_set_tdd(bool tdd, int phich_m);
 int lte20_init(void);
 
 /* What lte20_control() looks for. */
+#define LTE20_WANT_SIB1_1C 0x10U /* Also try compact SI assignments in a known SIB1 subframe */
 #define LTE20_WANT_DL 0x1U    /* DCI 1A for rnti (SI/P/RA-RNTI: common space; else UE space too) */
 #define LTE20_WANT_UL 0x2U    /* DCI 0 for rnti (C-RNTI or temporary C-RNTI) */
 #define LTE20_WANT_PHICH 0x4U /* PHICH for (phich_prb, phich_dmrs) */
@@ -92,6 +93,7 @@ struct lte20_ul_grant {
 struct lte20_control {
 	uint8_t cfi;
 	bool dl_found, ul_found;
+	bool sib1_1c;           /* Distributed type 2, implicit redundancy version */
 	int8_t phich;         /* 1 ACK, 0 NACK, -1 not asked or not decodable */
 	bool order;           /* a PDCCH order (DCI 1A, RIV all ones) for rnti: random access; not a block (dl_found
 			       * false) */
@@ -151,6 +153,10 @@ uint32_t lte20_rx_next(const struct lte20_cell *cell, unsigned period, unsigned 
 #define LTE20_CTRL2_SAMPLES 6400U
 int lte20_rx_capture(struct lte20_cell *cell, uint32_t sf_abs, unsigned samples,
 		     struct esp_sdr_rx_span *span, int *start);
+/* Scanner only. SI-RNTI in the expected SIB1 subframe, with a format 1C
+ * fallback for 15 and 20 MHz FDD. Returns the same statuses as lte20_rx_block. */
+int lte20_rx_sib1(struct lte20_cell *cell, uint32_t sf_abs, uint8_t *out, size_t cap,
+		  struct lte20_control *control);
 /* One TB for rnti from subframe sf_abs (subframe capture, control, PDSCH). Returns its length with *control
  * filled, -ENOMSG (no DCI 1A), -EBADMSG (CRC), or the errors above. A RAR is known ~12 ms after its subframe. */
 int lte20_rx_block(struct lte20_cell *cell, uint32_t sf_abs, uint16_t rnti, uint8_t *out, size_t cap,

@@ -10,7 +10,7 @@
 #include "nb_ul.h"
 #include "tower_core.h"
 
-enum { NB_SILENCE_MOST = 35 /* ms */, NB_CARDS = 3 };
+enum { NB_SILENCE_MOST = 35 /* ms */, NB_CARDS = 8, NB_DEVICES = 4 /* connected at once */ };
 
 /* cards: subs[count] of c's network, which stay the caller's. random: fills with entropy. */
 void nb_site_begin(const struct nb_cell *c, struct tower_sub *subs, unsigned count, void (*random)(void *, size_t));

@@ -382,8 +382,8 @@ network refuses is not tried again before the standard allows it. What the phone
 > **Shielded lab or licence only**, as for the 4G test cell above: cable first, test devices and test SIMs only. **A phone on this cell reaches
 > nobody by a call, and emergency calls are refused.**
 
-**One board or two.** One board alone sends and listens by turns: sign-in, text messages and slow data. For phone calls and
-usable internet one board sends and a second one hears, each with its own cable to the phone, both on the PC's USB.
+**One board or two.** One board alone sends and listens by turns: sign-in, text messages and internet. For phone calls and
+faster internet one board sends and a second one hears, each with its own cable to the phone, both on the PC's USB.
 
 Run the scanner once on each board first: all of them use the crystal value it stores, and the cell does not start without one. Then:
 
@@ -409,8 +409,9 @@ What you type there goes to the cell. Start it with one line, up to two cards on
 s <seconds> <power step, 0 to 8> <barred, 0 or 1> <options> <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
 ```
 
-Options, add them up: 1 for larger data blocks (faster), 2 for encryption, and with two boards 4 for a data channel. **For internet on two boards
-use 5:** 38 kB/s down and 5.8 up with an Android phone. The channel comes with the phone's mobile data and goes after 30 quiet seconds; while one
+Options, add them up: 1 for larger data blocks (faster), 2 for encryption, 4 for a data channel, 8 for blocks of 360 bits with option 1, not 488
+(a phone that refuses the longest gets the shorter ones by itself). **For internet use 5:** on two boards 38 kB/s down
+and 5.8 up with an Android phone; on one board 25 and 2.4. The channel comes with the phone's mobile data and goes after 30 quiet seconds; while one
 phone has it, a second one and calls wait. **Phone calls work without encryption only**, and with mobile data switched off on the phone.
 Start with a low power step.
 
@@ -418,7 +419,7 @@ Start with a low power step.
 |---|---|
 | `t 99910001 Hello` | A text to the first card's phone; `99910002` is the second card's. A phone's texts to `15550100` appear here |
 | `o 99910001 15550123` | Two boards: calls the phone, with that number shown. `e` hangs up. A phone's own call is taken at once |
-| any other key | The cell falls silent at once |
+| any other key | The cell falls silent at once; with a phone connected it is told first: 2 s, or at once with a second key |
 
 The far end of a call says a made-up vowel. What the phone says is only counted, never kept.
 
@@ -426,7 +427,7 @@ The far end of a call says a made-up vowel. What the phone says is only counted,
 After each run the board restarts and waits for the next line.
 
 **The 3G phone** knows nothing of our cell: it finds a cell at 2140 MHz, reads its settings and signs in as any phone does. It has a made-up card at the start,
-`999700000000001` with the published test keys of 3GPP TS 35.208 (set 1); that goes on the cell's start line. Its console:
+`999700000000001` with the published test keys of 3GPP TS 35.208 (set 3); that goes on the cell's start line. Its console:
 
 | Type | What |
 |---|---|
@@ -461,7 +462,7 @@ idf.py -p <port> build flash
 ```
 
 Let the PC take the port, from the repository root: `python3 scripts/lab/internet.py <port>`. What you type there goes to the cell. Start it with
-one line, up to three cards of one test network (001 or 999) on it:
+one line, up to eight cards of one test network (001 or 999) on it; four devices can be connected at the same time:
 
 ```
 s <seconds> <power step, 0 to 17> <barred, 0 or 1> <receiver gain, 0 to 90> [<cell's number, 0 to 503>] <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
@@ -472,7 +473,7 @@ Over our cable, step 8 and gain 70 were right: the device read -84 dBm. Start wi
 | Type | What |
 |---|---|
 | `t 99910001 Hello` | A text to the first card's device, also when it rests; `99910002` is the second card's. A device's texts to `15550100` appear here |
-| `p 5` | The cell pings the connected device every 5 seconds; `p 0` ends it. The answers are counted in the line that comes every 5 seconds |
+| `p 5` | The cell pings each connected device every 5 seconds; `p 0` ends it. The answers are counted in the line that comes every 5 seconds |
 | any other key | The cell falls silent at once |
 
 All data goes the way that every NB-IoT device must know: inside the signalling messages, encrypted ("control plane"). So it is slow: a ping takes
@@ -499,9 +500,53 @@ idf.py -p <port> build flash
 |---|---|
 | `ft 0 1667` | The fixed side at power step 0, the weakest of 0 to 17 (raise it until `SNR` in the report is above 10 dB), on channel 1667 (1890.4 MHz); odd channels 1657 to 1677. A third number is the receiver's gain, 60 unless given; a fourth the fastest kind of signal for data, 0 (robust) to 4 (fast), 4 unless given: the other side's answers say which one is used |
 | `pt 0 1667` | The portable side: finds a fixed one on that channel, joins it and stays |
-| `send Hello` | A text to the other side |
 | `load` | A numbered piece of data in every packet, checked by the other side; `load 0` ends it |
 | `off` | Ends it, with a line of results |
+
+**Encryption** is on when a board has the network's keys. Without them the link is open. Make the keys once, and load them into both boards before
+the lines above and below, again after every reset:
+
+```sh
+(umask 077; openssl rand -hex 32 > private/dect_keys.txt)
+python3 scripts/load_sim.py --no-follow --port <port> private/dect_keys.txt
+```
+
+The program calls them a SoftSIM profile, since they take its place; neither it nor the board shows them. A board with keys and one without do not hear
+each other. If you erase a board's flash, make new keys.
+
+**The internet over DECT NR+** (IPv6). The PC on the fixed side's board brings it, with the program of the test cells. Start that program and type the
+fixed side's line into it; it runs until you type anything else:
+
+```sh
+python3 scripts/lab/internet.py <port of the fixed side>
+net 0 1667
+```
+
+On the other board, at its console:
+
+| Type | What |
+|---|---|
+| `join 0 1667` | The portable side as a network interface: online when it says its address |
+| `ping 60`, `ping 60 example.com` | A ping a second to the fixed side, or to a site |
+| `name example.com`, `get example.com` | A name lookup; a page over TCP |
+| `off` | Ends the link |
+
+A site without IPv6 is reached all the same: the PC gives its name an IPv6 address made from the IPv4 one, and goes there by IPv4. In your own app it is
+the interface of [Sockets](sockets.md), with `CONFIG_LTE_RADIO_DECT`, `dect_ue` in `REQUIRES` and IPv6 sockets.
+
+**A computer instead of an app** behind the portable board: Linux, with root rights for a network interface of its own (`dect0`). Not `join`, but this on that computer:
+
+```sh
+sudo python3 scripts/lab/dect_pc.py <port of the portable side> --wire "0 1667"
+```
+
+Its programs then reach the internet by IPv6 through the board, if it has no better way. If both boards are on the same computer, add `--netns`: only the
+program behind `--` uses the board then, and nothing else on the computer changes. `--test` instead of a program tries a ping, a name, a page and a file:
+
+```sh
+sudo python3 scripts/lab/dect_pc.py <port> --wire "0 1667" --netns -- curl -6 http://example.com/
+sudo python3 scripts/lab/dect_pc.py <port> --wire "0 1667" --netns --test
+```
 
 ## Tests on a PC
 
@@ -518,8 +563,8 @@ They need no board and send nothing. Linux, a C compiler with 32-bit support (`g
 | `components/modem/nr_ue/host/run.sh` | The 5G phone's access and sign-in against the cell's code, then minutes of its life: rest, texts, lost cells |
 | `components/common/umts/host/run.sh` | 3G ciphers against published values, messages, phone and cell against each other |
 | `components/tower/umts/host/run.sh` | The 3G apps themselves, each a process, over a made-up cable |
-| `components/tower/nb/host/run.sh` | The NB-IoT cell: signals up and down, messages; with Python's `numpy` and `pycrate` a made-up device signs in, rests, pings and texts, with lost blocks too. Given a folder with srsRAN 4G's source and build, that judges the signals down |
-| `components/common/dect/host/run.sh` | Both sides of a DECT NR+ link in simulated time: drifting crystals, breaks, lost packets, a weak signal. Given folders with DECT-NR-Plus-SDR and srsRAN 4G, that judges our signal and messages both ways |
+| `components/tower/nb/host/run.sh` | The NB-IoT cell: signals up and down, messages; with Python's `numpy` and `pycrate` a made-up device signs in, rests, pings and texts, with lost blocks too, and up to eight at once. Given a folder with srsRAN 4G's source and build, that judges the signals down |
+| `components/common/dect/host/run.sh` | Both sides of a DECT NR+ link in simulated time: drifting crystals, breaks, lost packets, a weak signal, IPv6, encryption with wrong keys and restarts, 40 starts; `internet.py` with IPv6; the encryption against a second writing of the standard in Python; `dect_pc.py` at a made-up USB port. Given folders with DECT-NR-Plus-SDR and srsRAN 4G, that judges our signal and messages both ways |
 
 The checks on GitHub run these. Four more are optional and not run there: `components/common/nr/host/run.sh` needs recordings
 of 5G cells and `components/tower/nr/host/run.sh` srsRAN 4G's source and build (it judges the 5G cell's signals), as does

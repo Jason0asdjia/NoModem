@@ -41,7 +41,8 @@ struct umts_ue {
 	struct umts_ue_side side[2];
 	struct umts_link link;
 	/* Inside. */
-	struct umts_pdu store[UMTS_PDUS];
+	struct umts_pdu store[UMTS_PDUS], in[UMTS_RX_PDUS];
+	uint8_t work[UMTS_SDU];
 	const struct s3_softsim_profile *sim;
 	struct s3_softsim_sequence *sequence;
 	uint8_t plmn[3], area[2];

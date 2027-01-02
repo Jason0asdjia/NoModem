@@ -122,7 +122,7 @@ static void acknowledged(struct walk *x, bool discard, bool fast)
 	(void)f(x, 2, 0); (void)f(x, 1, 1);				/* AM, polling */
 	(void)f(x, 2, discard ? 2 : 3); (void)f(x, 4, 15);		/* noDiscard, dat40; or maxDAT, dat40, te500, mm8 */
 	if (discard) (void)f(x, 4, 13), (void)f(x, 3, 3);
-	(void)f(x, 4, 3); (void)f(x, 4, 9); (void)f(x, 3, 0);		/* tw32, tr500, rst1 */
+	(void)f(x, 4, 3); (void)f(x, 4, 9); (void)f(x, 3, discard);	/* tw32, tr500, rst1 (no reset, the connection ends); or rst4: three */
 	(void)f(x, 6, fast ? 0x18 : 0x10); (void)f(x, 6, UMTS_POLL_MS / 10 - 1);	/* tp300 = 29 */
 	if (fast) (void)f(x, 3, 3);					/* with each 8th block */
 	(void)f(x, 2, 3);						/* with the last one, and the last again */
@@ -201,12 +201,16 @@ static void dedicated(struct walk *x, unsigned config)
 	(void)f(x, 1, 0); (void)f(x, 1, 0); (void)f(x, 1, 1);		/* dl-CommonTransChInfo: fdd; the combinations of a call as up */
 	(void)f(x, 1, config == DCH_CALL);
 	if (config != DCH_CALL) combinations(x, down, false);
-	(void)f(x, 5, n - 1);						/* down: the first with a quality target, the others as up */
+	(void)f(x, 5, n - 1);						/* down: the first with a quality target, the others as up where they are */
 	(void)f(x, 2, 2); (void)f(x, 1, 0); (void)f(x, 5, 0);
 	/* in class A "no speech" is a block of no bits with its CRC there: the phone knows the format by it (no TFCI) */
 	(void)f(x, 1, 0), formats(x, &down->t[0], 0);
 	(void)f(x, 6, 63 - 20);						/* 1 block in 100 wrong: what its power commands aim at (we do not follow them) */
-	for (unsigned i = 1; i < DCH_TRCHS; i++) if (down->t[i].tfs) (void)f(x, 2, 0), (void)f(x, 1, 0), (void)f(x, 5, i), (void)f(x, 1, 1), (void)f(x, 1, 0), (void)f(x, 5, i);
+	for (unsigned i = 1; i < DCH_TRCHS; i++) if (down->t[i].tfs) {
+		(void)f(x, 2, 0); (void)f(x, 1, 0); (void)f(x, 5, i);
+		if (f(x, 1, !memcmp(&down->t[i], &up->t[i], sizeof(down->t[i])))) (void)f(x, 1, 0), (void)f(x, 5, i);
+		else formats(x, &down->t[i], i == DCH_SIGNALLING ? 4 : 0);
+	}
 	/* ul-ChannelRequirement: DPCCH and one DPDCH. First power: -40 dB - the pilot as received (8.5.3; the RACH's first preamble has the same); 7 frames of
 	 * DPCCH alone, 7 more before bearers 1 to 4 send; power commands by algorithm 2 (25.214 5.1.2.2.3: five alike move it 1 dB, anything else nothing). */
 	(void)f(x, 1, 0); (void)f(x, 1, 1); (void)f(x, 1, 0);
@@ -327,7 +331,8 @@ static int bearer_setup(struct walk *x, struct umts_rrc *r)
 		if (x->out) (void)f(x, 3, 0), on_dch(x, 0, UMTS_RB_DATA, DCH_DATA + 1), moved(x, DCH_PACKETS);
 		return 0;
 	}
-	r->big = mapping(y, UMTS_RB_DATA, UMTS_RB_DATA, r->big, 0) == 1;
+	r->big = (uint8_t)mapping(y, UMTS_RB_DATA, UMTS_RB_DATA, r->big, 0);
+	if (r->big > 2) r->big = 0;
 	if (!x->out) return 0;
 	(void)f(x, 2, 0);						/* fdd, nothing */
 	return 0;
@@ -382,9 +387,9 @@ static int message(struct walk *x, struct umts_rrc *r)
 	}
 	case UMTS_RELEASE_CCCH: urnti(x, r); /* fall through */
 	case UMTS_RELEASE: {
-		const unsigned have = f(x, 2, 0);
+		const unsigned have = f(x, 2, r->fast ? 2 : 0);		/* on a dedicated channel: N308, it confirms four times */
 		r->transaction = (uint8_t)f(x, 2, r->transaction);
-		if (have & 2) skip(x, 3);
+		if (have & 2) (void)f(x, 3, 3);
 		r->cause = (uint8_t)f(x, 3, r->cause);
 		return 0;
 	}

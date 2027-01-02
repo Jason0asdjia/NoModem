@@ -34,6 +34,7 @@
 #include "dectnrp/sections_part4/mac_messages_and_ie/random_access_resource_ie.hpp"
 #include "dectnrp/sections_part4/mac_messages_and_ie/rd_capability_ie.hpp"
 #include "dectnrp/sections_part4/mac_messages_and_ie/resource_allocation_ie.hpp"
+#include "dectnrp/sections_part4/mac_messages_and_ie/route_info_ie.hpp"
 #include "dectnrp/sections_part4/mac_messages_and_ie/user_plane_data.hpp"
 #undef protected
 #undef private
@@ -167,22 +168,24 @@ static int mac() {
 			CHECK(c20.unpack(control)), CHECK(c20.TransmitterIdentity == (control[2] << 8 | control[3]) && c20.ReceiverIdentity == (control[5] << 8 | control[6]) && c20.DFRedundancyVersion == 0 && c20.DFNewDataIndication == 1 && c20.DFHARQProcessNumber == 0);
 			CHECK(c20.FeedbackFormat == 6 && c20.feedback_info_pool.feedback_info_f6.HARQ_Process_number == 0 && c20.feedback_info_pool.feedback_info_f6.MCS == 2);
 		} else CHECK(c21.unpack(control)), CHECK(c21.TransmitterIdentity == (control[2] << 8 | control[3]) && c21.ReceiverIdentity == (control[5] << 8 | control[6]) && c21.DFMCS == 1 && c21.get_PacketLength() == 2);
-		for (int kind, whole; i < size && block[i] >> 6 == 1 && (kind = block[i] & 63); i += whole) {
-			const uint8_t* const m = block + i + 2;
-			const auto fits = [&](const auto& x) { CHECK(x.get_packed_size() == block[i + 1]); };
-			whole = 2 + block[i + 1];
+		for (int kind, whole; i < size && block[i] >> 6 <= 1 && (kind = block[i] & 63); i += whole) {
+			const int head = 1 + (block[i] >> 6);	// without a length its class says how long it is
+			const uint8_t* const m = block + i + head;
+			whole = head + (head > 1 ? block[i + 1] : 0);
+			const auto fits = [&](const auto& x) { if (head == 1) whole += x.get_packed_size(); else CHECK(x.get_packed_size() == block[i + 1]); };
 			if (cluster_beacon_message_t b; kind == 9) b.set_mu(1), CHECK(b.unpack(m)), fits(b), seen |= 1, CHECK(b.system_frame_number == 77 && b.cluster_beacon_period == network_beacon_message_t::cluster_beacon_period_t::_100_ms);
 			if (association_request_message_t q; kind == 10) CHECK(q.unpack(m)), fits(q), seen |= 4, CHECK(q.setup_cause == association_request_message_t::setup_cause_t::initial && q.flow_ids.size() == 1);
-			if (kind == 11 && what == 3) seen |= 8, CHECK(m[0] == 0x9c);	// accepted, all flows (7): its class does not take that
+			if (kind == 11 && what == 3) seen |= 8, whole += head == 1, CHECK(m[0] == 0x9c);	// accepted, all flows (7): its class does not take that
 			else if (association_response_message_t q; kind == 11) CHECK(q.unpack(m)), fits(q), seen |= 8, CHECK(bool(q.reject_info) == (what == 4));
 			if (association_release_message_t q; kind == 12) CHECK(q.unpack(m)), fits(q), seen |= 128;
-			if (resource_allocation_ie_t a; kind == 18) a.set_mu(1), CHECK(a.unpack(m)), fits(a), seen |= 32, CHECK(a.allocation_dl && a.allocation_dl->start_subslot == 28 && a.allocation_dl->length == 2 && a.allocation_ul && a.allocation_ul->start_subslot == 32 && a.repeat_info && a.repeat_info->repetition == 2 && a.repeat_info->validity == 255 && !a.short_rd_id);
-			if (random_access_resource_ie_t r; kind == 19) r.set_mu(1), CHECK(r.unpack(m)), fits(r), seen |= 2, CHECK(r.allocation.start_subslot == 4 && r.allocation.length == 6 && r.max_rach_length == 4 && r.repeat_info && r.repeat_info->repetition == 2 && r.repeat_info->validity == 20 && r.response_window_length == 15 && r.cw_min == random_access_resource_ie_t::cw_min_t::_8 && r.cw_max == random_access_resource_ie_t::cw_max_t::_256), CHECK(r.dect_delay == random_access_resource_ie_t::dect_delay_t::response_window_starts_after_half_frame);
-			if (kind == 20) block[i + 2 + 3] -= 1 << 4;	// it knows no power class IV yet: make it III
+			if (resource_allocation_ie_t a; kind == 18) a.set_mu(1), CHECK(a.unpack(m)), fits(a), seen |= 32, CHECK(a.allocation_dl && a.allocation_dl->start_subslot == 28 && a.allocation_dl->length == 2 && a.allocation_ul && a.allocation_ul->start_subslot == 32 && a.repeat_info && a.repeat_info->repetition == 2 && a.repeat_info->validity == 255 && a.sfn_offset == 78 && !a.short_rd_id);
+			if (random_access_resource_ie_t r; kind == 19) r.set_mu(1), CHECK(r.unpack(m)), fits(r), seen |= 2, CHECK(r.allocation.start_subslot == 4 && r.allocation.length == 6 && r.max_rach_length == 4 && r.repeat_info && r.repeat_info->repetition == 2 && r.repeat_info->validity == 20 && r.response_window_length == 15 && r.sfn_offset == 78 && r.cw_min == random_access_resource_ie_t::cw_min_t::_8 && r.cw_max == random_access_resource_ie_t::cw_max_t::_256), CHECK(r.dect_delay == random_access_resource_ie_t::dect_delay_t::response_window_starts_after_half_frame);
+			if (kind == 20) block[i + head + 3] -= 1 << 4;	// it knows no power class IV yet: make it III
 			if (rd_capability_ie_t c; kind == 20) CHECK(c.unpack(m)), fits(c), seen |= 16, CHECK(c.release == rd_capability_ie_t::release_t::release_1 && c.supports_scheduled_data_transfer_service && c.operating_modes == (what == 3 ? rd_capability_ie_t::operating_mode_t::ft_operation : rd_capability_ie_t::operating_mode_t::pt_operation));
+			if (route_info_ie_t t; kind == 17) CHECK(t.unpack(m)), fits(t), seen |= 256, CHECK(t.sink_address == 0x11223344 && t.route_cost == 0 && t.application_sequence_number == 9);
 			if (kind == 3) seen |= 64, CHECK(block[i + 1] == 13 && m[0] == 0x32 && m[1] == 0x34 && !memcmp(m + 2, "hello there", 11));
 		}
-		static const int due[] = {0, 3, 4 | 16, 8 | 16 | 32, 8, 64, 128};
+		static const int due[] = {0, 3 | 256, 4 | 16, 8 | 16 | 32, 8, 64, 128};
 		printf("our %s: messages %d of %d\n", names[what], seen, due[what]);
 		CHECK(seen == due[what]);
 	}

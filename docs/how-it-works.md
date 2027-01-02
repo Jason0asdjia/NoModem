@@ -66,7 +66,7 @@ stays silent in between, all on one radio.
 
 The 3G cell (`apps/umts_cell`) and phone (`apps/umts_phone`) share `components/common/umts`: codes, coding, messages, keys and the small core
 network. 3G has no time slots of its own: all phones and the cell send at the same time and are told apart by codes. One S3 radio cannot
-do both at once, so a cell on one board falls silent for some frames, tells phones beforehand where they may knock, and hears them
+do both at once, so a cell on one board falls silent for some frames (for a phone on its data channel: for most of every other frame), tells phones beforehand where they may knock, and hears them
 then. The phone has one radio too: it hears its cell all the time while connected, and turns away for the 27 ms of a random access: a knock, the cell's answer, the message.
 With a second board that only listens, the first one never has to stop: that is what a phone call needs.
 
@@ -88,8 +88,26 @@ until the other side confirms it, so all of it arrives, once and in order; lost 
 signal it can read just now, from robust (MCS 0) to about ten times as fast (MCS 4). The portable side keeps its radio on the fixed side's
 frequency all the time.
 
+**IPv6** follows ETSI's profile for it (TS 103 874-3, version 1.2.1): `dect_ip.c`. Packets of up to 1,280 bytes go whole, not compressed, cut and put together again
+by the link. The fixed side is the way to the backend, which is a PC here. There are no router messages: the portable side asks for the network's
+prefix and name server (configuration data, release 2 of TS 103 636-5) and makes its address from them and the numbers of both devices. The
+rest of the link is release 1.
+
+**A computer behind the portable side** is the IPv6 device itself: it takes the board's address, and the board only passes packets between USB and radio. So
+there is no second network and no address translation.
+
+**Encryption** is the standard's mode 1 (part 4, 5.9): AES-128 in counter mode and a check code of 5 bytes (CMAC) in every packet, also in the beacon.
+How the keys get into the devices the standard leaves open: here both boards are given the same ones. Each packet has a counter that must never come
+twice with the same keys. So a board stores in its flash a value that it has not reached yet, and goes on from there after a restart; the fixed side
+tells its counter in the beacon, and who joins begins above both. A packet that was changed, heard before or made without the keys is dropped. What
+release 1 does not cover: the control field in front of each packet is open, so someone who sends can disturb a link, but not read it or put data in. And
+a board that searches cannot tell an old beacon from a new one if it has not heard that fixed side since it began to search: a recorded one can hold it for
+some seconds.
+The standard does not say clearly at which byte the cipher's block number 0 begins; we take the first ciphered one.
+
 **How it is tested:** by [DECT-NR-Plus-SDR](https://github.com/maximpenner/DECT-NR-Plus-SDR), an open program by Maxim Penner (AGPL-3.0). It reads
-our signal and messages, and we read its. None of its code is in ours; the test links with it on a PC.
+our signal and messages, and we read its. None of its code is in ours; the test links with it on a PC. It has no encryption: that is tested against a second writing of the
+standard in Python and the examples of NIST.
 
 **Two of our boards on a cable:** the chip makes 1890 MHz with a frequency divider that also lets out a second signal at 7/5 of it, 2646 MHz
 (worked out from recordings, not measured there). Another ESP32-S3 hears that too, and if it hears 1890 MHz badly, the two disturb each other.
@@ -97,7 +115,8 @@ A filter for 1.9 GHz in the cable should help.
 
 **Where it leaves the standard:** before a random access a device must listen until the moment it sends, and send only if the channel is free.
 Our radio needs 0.036 ms to turn around (measured), and the program stops listening 0.15 ms before it sends. We found nothing in the standard
-that allows such a gap. So the app sends in a lab build only, for boards on a cable. Also missing: security, joining the good parts of a packet and its repeats, more than one link.
+that allows such a gap. So the app sends in a lab build only, for boards on a cable. Also
+missing: joining the good parts of a packet and its repeats, more than one link, and for IPv6 packets between devices and multicast.
 
 ## Where to look in the code
 

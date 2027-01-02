@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* See ear.h: a phone's RACH message out of the recorder's ring.
- * The two formats the cell's system information 5 gives the RACH, one block in 20 ms, CRC 16, rate 1/2, told apart by the TFCI:
- * 0: 168 bits, 192 coded bits a frame repeated to 300 (data spreading factor 128); 1: 360 bits, 384 a frame repeated to 600 (64).
+ * The three formats the cell's system information 5 gives the RACH, one block in 20 ms, CRC 16, rate 1/2, told apart by the TFCI:
+ * 0: 168 bits, 192 coded bits a frame repeated to 300 (data spreading factor 128); 1 and 2: 360 and 488 bits, 384 and 512
+ * a frame repeated to 600 (64).
  * 25.211 5.2.2.1.3, 25.212 4.2, 25.213 4.2.2.2, 4.3.1.3, 4.3.2.5. */
 #include "ear.h"
 
@@ -178,9 +179,9 @@ void ear_rach_soft(struct ear_sym *m, struct ear_msg *out)
 		pw += h[s][0] * h[s][0] + h[s][1] * h[s][1];
 	}
 	out->snr_db = 10.0f * log10f(pw * 7.0f / (noise + 1e-9f) + 1e-9f);
-	/* The channel: a slot's with its neighbours'. The TFCI's 2 bits a slot along it: the word of format 1 (25.212 4.3.3: b0 first, 30 of
-	 * its 32 bits in each frame) or all zeros. */
-	float one = 0, mean = 0;
+	/* The channel: a slot's with its neighbours'. The TFCI's 2 bits a slot along it: the word of format 1 or 2 (25.212 4.3.3: b0 first,
+	 * 30 of its 32 bits in each frame) or all zeros. */
+	float word[3] = {0}, mean;
 	for (int s = SLOTS - 1; s >= 0; s--) {  /* h[s + 1] is the sum already, h[s - 1] not yet */
 		const float *prev = s ? h[s - 1] : (const float[2]){0, 0};
 
@@ -190,19 +191,19 @@ void ear_rach_soft(struct ear_sym *m, struct ear_msg *out)
 		for (int k = 8; k < 10; k++) {
 			const float v = m->zc[10 * s + k][0] * sum[0] + m->zc[10 * s + k][1] * sum[1];
 
-			one += 0x2aaad555U >> (2 * (s % 15) + k - 8) & 1U ? -v : v;
-			mean += v;
+			for (unsigned j = 0; j < 3; j++) word[j] += wcdma_tfci_word(j) >> (2 * (s % 15) + k - 8) & 1U ? -v : v;
 		}
 	}
-	const int big = one > mean, sf = big ? 1 : 2, coded = big ? 384 : 192, rows = PER / sf / 2;     /* data symbols a bit; coded bits and the 2nd interleaver's rows a frame */
+	const int big = word[2] > word[0] && word[2] > word[1] ? 2 : word[1] > word[0], sf = big ? 1 : 2, coded = big == 2 ? 512 : big ? 384 : 192, rows = PER / sf / 2;     /* data symbols a bit; coded bits and the 2nd interleaver's rows a frame */
 
-	out->size = big ? 360 : 168;
-	/* Soft bits; the repeats added (25.212 4.2.7.5: e_ini 1, e_plus 2 x coded, e_minus 2 x (sent - coded)); both interleavers back.
+	out->size = coded - 24;
+	/* Soft bits; the repeats added (25.212 4.2.7.5: e_plus 2 x coded, e_minus 2 x (sent - coded); e_ini 1, but by
+	 * 4.2.7.1.2.1 2 x 3 x 88 + 1 in the second frame of format 2); both interleavers back.
 	 * Twice: for the mean size, then to the decoder's scale. */
 	mean = 0;
 	for (int pass = 0; pass < 2; pass++)
 		for (int f = 0; f < 2; f++)
-			for (int i = 0, u = 0, e = 1; i < coded; i++) {
+			for (int i = 0, u = 0, e = big == 2 && f ? 529 : 1; i < coded; i++) {
 				float v = 0;
 
 				e -= 2 * (30 * rows - coded);

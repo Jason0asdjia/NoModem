@@ -27,7 +27,7 @@ enum {
 	WCDMA_FRAME_BANKS = 25, WCDMA_FRAME_WORDS = 1200, WCDMA_BANK_WORDS = 48,   /* a word: 32 chips */
 	WCDMA_MAX_RUNS = 5,
 	WCDMA_RING = 8,             /* frames kept ready */
-	WCDMA_FACH_BITS = 168, WCDMA_FACH_BIG = 360 /* instead of it, never beside a paging block */, WCDMA_PCH_BITS = 240,                 /* one block of each in 10 ms, as block type 5 says */
+	WCDMA_FACH_BITS = 168, WCDMA_FACH_MID = 360, WCDMA_FACH_BIG = 488 /* instead of it, never beside a paging block */, WCDMA_PCH_BITS = 240,                 /* one block of each in 10 ms, as block type 5 says */
 };
 
 struct wcdma_job {      /* what the vector functions read: offsets fixed by gen_dl20.py */
@@ -54,7 +54,8 @@ struct wcdma_frame {
 	uint8_t bch[34];                /* P-CCPCH: 270 bits, the first is bit 0 of bch[0] */
 	uint8_t sccpch[150];            /* S-CCPCH: 1200 bits the same way */
 	uint8_t on;                     /* the S-CCPCH is sent in this frame */
-	uint8_t dpch_there;             /* the DPCH is sent in this frame: */
+	uint8_t dpch_there;             /* the DPCH is sent in this frame */
+	volatile uint8_t turns;         /* a cell by turns: 0: the first table (turns.h), 1: the dedicated channel's, this frame is sent whole; 2: with its silence: */
 	uint32_t dpch_code;             /* its code's signs within 8 chips, four times */
 };
 
@@ -66,10 +67,10 @@ struct wcdma_dl {
 	struct wcdma_frame ring[WCDMA_RING];
 	/* What the dedicated channel sends in frame f: dpch[f % 4], as dch_dl_frame() makes it, before wcdma_frame_code(). Not more than 3 frames after the one
 	 * whose last bank is still to be built */
-	uint8_t dpch[UMTS_TURNS ? 1 : 4][UMTS_TURNS ? 1 : DCH_AIR];
+	uint8_t dpch[4][DCH_AIR];
 	uint32_t frame0;
-	volatile uint32_t aich;           /* a cell by turns: 16 | signature: "go on" to it in the next access slot TURNS_AICH. Cleared when it is in a bank. */
-	uint8_t ai_on, ai_sig, missing;   /* the AICH being sent; a frame that was not ready */
+	volatile uint32_t aich;           /* a cell by turns: 16 | signature: "go on" to it in the next access slot ai_slot (TURNS_AICH; or 12: the channel's table). Cleared when it is in a bank. */
+	uint8_t ai_slot, ai_on, ai_sig, missing;   /* the AICH being sent; a frame that was not ready */
 	struct wcdma_run run[WCDMA_FRAME_BANKS][WCDMA_MAX_RUNS];
 	uint8_t runs[WCDMA_FRAME_BANKS];
 	struct wcdma_job job;

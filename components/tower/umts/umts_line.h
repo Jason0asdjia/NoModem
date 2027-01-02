@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* The lines between a cell of two boards and the PC between them (scripts/lab/umts_cell.py). "*" and a sum behind the ear's:
- *   ear -> cell  r <42 or 90 hex digits>   a RACH block of 168 or 360 bits whose CRC was right, first bit first
+ *   ear -> cell  r <42, 90 or 122 hex digits>   a RACH block of 168, 360 or 488 bits whose CRC was right, first bit first
  *                u <38 hex digits>         a signalling block of the dedicated channel
  *                d <120 hex digits>        a block of the packets' bearer on it
  *                v <dB>                    twice a second on it: the phone's pilot over the noise. The cell keeps it in a window by power commands

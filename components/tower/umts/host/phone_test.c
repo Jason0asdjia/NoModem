@@ -13,7 +13,7 @@ void wcdma20_run_plain(struct wcdma_job *j) { (void)j; }	/* (no signal is made h
 void wcdma20_run_sch(struct wcdma_job *j) { (void)j; }
 static int wrong;
 #define IS(what, is) do { if (!(is)) wrong++, printf("  WRONG: %s\n", what); } while (0)
-static uint8_t work[WCDMA_WORK_BYTES], want[8][50], came_from[8];
+static uint8_t work[WCDMA_WORK_BYTES], want[8][61], came_from[8];
 static unsigned wanted, came, blocks;
 static void put(uint8_t *bit, int *at, unsigned v, int n) { while (n--) bit[(*at)++] = v >> n & 1; }
 static void out(void *context, unsigned channel, const uint8_t *b, unsigned bits, bool good)
@@ -29,13 +29,13 @@ static void listen(struct umts_fach *f, unsigned frame, const uint8_t *bit, unsi
 	umts_fach_frame(f, soft, frame, work, out, NULL);
 }
 
-static void ours(bool big)
+static void ours(uint8_t big)
 {
 	static struct umts_si s;
 	static struct umts_fach f;
 	struct umts_sccpch c;
 	memset(&s, 0, sizeof(s));
-	wcdma_sysinfo_init(&(struct wcdma_sysinfo_cell){.mcc = 999, .mnc = 70, .mnc_digits = 2, .lac = 0x1234, .rac = 7, .cell_id = 1, .psc = 173, .big = big, .turn = 3});
+	wcdma_sysinfo_init(&(struct wcdma_sysinfo_cell){.mcc = 999, .mnc = 70, .mnc_digits = 2, .lac = 0x1234, .rac = 7, .cell_id = 1, .psc = 173, .pilot_dbm = UMTS_TURNS ? 34 : 40, .big = big, .turn = 3});
 	for (unsigned sfn = 0; sfn < 32; sfn += 2) {
 		uint8_t b[31], bit[246];
 		wcdma_bch_block(sfn, b);
@@ -45,7 +45,7 @@ static void ours(bool big)
 	const struct umts_rach *const r = &s.rach;
 	IS("our cell: network, area, classes", umts_si_ready(&s) && s.mcc == 999 && s.mnc == 70 && s.mnc_digits == 2 && s.area[0] == 0x12 && s.area[1] == 0x34 && s.routing == 7 && !s.barred && s.closed == 1U << 10 && s.persistence == 1);
 	IS("our cell: access", r->signatures == 1U << WCDMA_RACH_SIGNATURE && r->places == 1U << WCDMA_RACH_SUBCHANNEL && r->aich == WCDMA_CODE_AICH && r->late == WCDMA_AICH_TIMING && r->aich_db == -6 && r->tries == 32 && !r->word &&
-	   r->c.sf == 64 && r->c.tfcs == 1 + big && r->c.t[0].bits[0] == 168 && (!big || r->c.t[0].bits[r->c.tfc[1][0]] == 360) && r->c.t[0].frames == 2 && r->gain[0][0] == 11 && r->gain[0][1] == 15);
+	   r->c.sf == 64 && r->c.tfcs == 1 + big && r->c.t[0].bits[0] == 168 && (!big || r->c.t[0].bits[r->c.tfc[1][0]] == 360) && (big < 2 || (r->c.t[0].bits[r->c.tfc[2][0]] == 488 && r->gain[2][0] == 7)) && r->c.t[0].frames == 2 && r->gain[0][0] == 11 && r->gain[0][1] == 15);
 	IS("our cell: S-CCPCH", !umts_si_sccpch(&s, true, 5, &c) && c.log2sf == 6 && c.code == WCDMA_CODE_SCCPCH && c.pch && c.trchs == 2 && c.tfcs == 4 + big && c.flexible && !c.offset);
 	umts_fach_plan(&f, &c);
 	blocks = 0;
@@ -53,16 +53,17 @@ static void ours(bool big)
 		static struct wcdma_frame fr;
 		uint8_t bch[31] = {0}, bit[WCDMA_S_BITS];
 		const bool pch = frame & 1, fach = frame & 2, long_ = big && fach && !pch;
+		const int bits = !long_ ? 168 : big == 2 && frame & 4 ? 488 : 360;
 		wanted = came = 0;
 		if (pch) came_from[wanted++] = 0;
 		if (fach) came_from[wanted++] = 1;
-		for (unsigned i = 0; i < wanted; i++) for (int k = 0; k < 50; k++) want[i][k] = (uint8_t)(rand() >> 7);
-		wcdma_frame_code(&fr, frame, bch, pch ? want[0] : NULL, fach ? want[pch] : NULL, long_ ? 360 : 168, 0, NULL);
+		for (unsigned i = 0; i < wanted; i++) for (int k = 0; k < 61; k++) want[i][k] = (uint8_t)(rand() >> 7);
+		wcdma_frame_code(&fr, frame, bch, pch ? want[0] : NULL, fach ? want[pch] : NULL, bits, 0, NULL);
 		for (unsigned k = 0; k < WCDMA_S_BITS; k++) bit[k] = fr.on ? fr.sccpch[k / 8] >> (k & 7) & 1 : 2;
 		listen(&f, frame, bit, WCDMA_S_BITS);
 		IS("our cell: a block", came == wanted);
 	}
-	printf("  our cell%s: read, %u blocks\n", big ? " with the large blocks" : "", blocks);
+	printf("  our cell%s: read, %u blocks\n", big == 2 ? " with blocks of 360 and 488 bits" : big ? " with those of 360" : "", blocks);
 }
 
 int main(void)
@@ -71,7 +72,7 @@ int main(void)
 	static struct umts_fach f[3];
 	static char line[4000];
 	struct umts_sccpch c;
-	ours(false), ours(true);
+	ours(0), ours(1), ours(2);
 
 	/* The other one's type 5, cut into segments of 222 bits */
 	static char hex[1000];

@@ -239,7 +239,7 @@ static void common_in(void *context, unsigned channel, const uint8_t *b, unsigne
 		return;
 	}
 	st.common++;
-	if (bits != 8 * UMTS_SMALL && bits != 8 * UMTS_BIG) return;
+	if (bits < 8 * UMTS_SMALL || bits > 8 * UMTS_BIG) return;
 	memcpy(d, b, bits / 8), d[UMTS_BIG] = (uint8_t)(bits / 8);
 	umts_ue_rx(&ue, d, ms());
 }
@@ -253,7 +253,7 @@ static void choose(void)
 
 	if (tx.armed || !ready || !umts_ue_tx(&ue, ms(), b)) return;
 	while (j < r->c.tfcs && r->c.t[0].bits[r->c.tfc[j][0]] != (int)(8 * umts_block_size(b))) j++;
-	if (j == r->c.tfcs) { ue.link.big = false; return; }            /* no such size here: the small ones (it is asked for again) */
+	if (j == r->c.tfcs) { ue.link.big = 0; return; }            /* no such size here: the small ones (it is asked for again) */
 	for (unsigned s = 0; s < 16; s++) n += r->signatures >> s & 1U;
 	sdr_random_fill(&pick, sizeof(pick)), pick %= n;
 	for (tx.signature = 0; !(r->signatures >> tx.signature & 1U) || pick--; tx.signature++) { }

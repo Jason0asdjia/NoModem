@@ -56,14 +56,12 @@ static void typed(uint8_t ch)
 	char *to, *const text = nr_post_typed(ch, &to);
 	if (text) P("text: to %s: %d\n", to, nr_core_text(cores, to, console, text));
 }
-/* A text is on its way until its box is empty. */
 static void poll(void)
 {
-	static bool full[cards];
 	bool connected = false;
 	for (int i = 0; i < cards; i++) {
-		if (full[i] && !boxes[i].size) P("text: phone %d has it\n", i);
-		full[i] = boxes[i].size != 0;
+		const char *const news = nr_box_news(&boxes[i]);
+		if (news) P("text: phone %d %s\n", i, news);
 	}
 #ifdef TOWER_HOST	/* it reads the port itself while a phone is connected */
 	for (int i = 0; i < nr_gnb_phones; i++) connected |= nr_core_live(&cores[i]);

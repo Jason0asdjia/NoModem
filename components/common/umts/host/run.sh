@@ -16,13 +16,14 @@ rc=0; step() { echo; echo "=== $1"; shift; "$@" || { echo "FAILED"; rc=1; }; }
 # shellcheck disable=SC2086
 {
 cc $flags $san "$here/sec_test.c" -o sec_test
-cc $flags $san "$here/rrc_test.c" "$umts/umts_rrc.c" "$umts/dch.c" "$umts/wcdma.c" -o rrc_test
+for turns in 1 0; do cc $flags $san -DUMTS_TURNS=$turns "$here/rrc_test.c" "$umts/umts_rrc.c" "$umts/dch.c" "$umts/wcdma.c" -o rrc_test$turns; done
 cc $flags $san "$here/link_test.c" "$umts/umts_link.c" "$umts/umts_rrc.c" "$umts/umts_sec.c" "$umts/dch.c" "$umts/wcdma.c" -o link_test
 cc $flags $san "$here/sign_in_test.c" $all -o sign_in_test
 cc $flags -shared -fPIC "$umts/umts_sec.c" -o umts_sec.so
 }
 step "cipher and integrity: published vectors" ./sec_test
-step "RRC" ./rrc_test
+step "RRC, a cell on one board" ./rrc_test1; step "RRC, on two" ./rrc_test0
+if command -v tshark > /dev/null; then for turns in 1 0; do ./rrc_test$turns bearers | python3 "$here/bearer_check.py" || rc=1; done; fi
 step "layer 2" ./link_test
 step "phones and cell" ./sign_in_test
 if command -v tshark > /dev/null; then step "the recorded sign-ins, read by tshark" python3 "$here/session_check.py" .

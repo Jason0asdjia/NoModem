@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Phones (nr_ue.c) on one cell (nr_core.c), over a channel that carries one block at a time and loses some: sign-in, packets, texts, pages, several at
  * once; and what must not happen: wrong keys, unknown cards, replays, false cells, broken blocks. The blocks of some runs go to
- * run_<name>.txt for tshark, the keys to run_<name>.keys and .kamf (nas_check.py). Keys: TS 35.208 test set 1 with one byte changed a card; 001-01. */
+ * run_<name>.txt for tshark, the keys to run_<name>.keys and .kamf (nas_check.py). Keys: TS 35.208 test set 3 with one byte changed a card; 001-01. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,9 +56,11 @@ static void ip_in(void *context, const uint8_t *ip, size_t size)
 	memcpy(p->ip, ip, p->size = size);
 	*(ip[9] == 1 && ip[20] == 0 ? &p->pings : &p->packets) += 1;
 }
+static bool no_room;
 static bool text_in(void *context, const char *from, const char *text)
 {
 	struct phone *p = context;
+	if (no_room) return false;
 	strcpy(p->from, from), strcpy(p->text, text), p->texts++;
 	return true;
 }
@@ -71,7 +73,7 @@ static void begin(unsigned n, unsigned percent)		/* connections, lost blocks */
 	nr_net_init(&net, 1, 1);
 	contexts = n, loss = percent, now = 1000, turn = 0, bad = 0, block_ms = 12, next_rnti = 0x4601;
 	for (unsigned i = 0; i < most; i++) {
-		hex("465b5ce8b199b49faa5f0a2ee238a6bc", subs[i].card.key), hex("cd63cb71954a9f4e48a5994e37a02baf", subs[i].card.opc);
+		hex("fec86ba6eb707ed08905757b1bb44b8f", subs[i].card.key), hex("1006020f0a478bf6b699f15c062e42b3", subs[i].card.opc);
 		subs[i].card.key[0] ^= (uint8_t)i, subs[i].card.amf[0] = 0x80, subs[i].card.sqn = 32;
 		sprintf(subs[i].card.imsi, "00101000000000%u", i + 1);
 		sprintf(boxes[i].number, "9991000%u", i + 1);
@@ -198,7 +200,8 @@ static size_t out_size, in_size;
 static bool no_host, stream;	/* stream: the same packet again and again */
 bool tower_host_on(void) { return !no_host; }
 void tower_host_up(const uint8_t *ip, size_t size) { memcpy(out_there, ip, size), out_size = size; }
-bool tower_host_waits(const uint8_t ue[4]) { return (void)ue, false; }	/* (the 4G core's pages) */
+uint8_t *tower_host_stranger(const uint8_t first[4], uint32_t here, size_t *size) { return (void)first, (void)here, (void)size, NULL; }
+bool tower_host_waits(const uint8_t ue[4], bool keep) { return (void)ue, (void)keep, false; }	/* (the 4G core's pages) */
 size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity)
 {
 	const size_t n = in_size;
@@ -822,6 +825,17 @@ static void together(void)
 	const unsigned ms = until_online(3, 5000);
 	wait(800), udp(&phones[1], 2), wait(300);
 	check(ms > 20 && ms < 2000 && z->texts == 3 && !strcmp(z->text, "Dinner at 7? @home") && z->packets == 11, "one sleeps, a text and a packet come: paged; it gets the text, and the next packet");
+	no_room = true, (void)nr_core_text(cells, "99910003", "1234", "Later"), wait(500);
+	nr_core_release(subs[2].at), wait(10000);
+	const bool rests = online() == 2 && z->box.full && boxes[2].size && z->texts == 3;
+	no_room = false, udp(&phones[1], 2), (void)until_online(3, 5000), wait(500);
+	const bool still = boxes[2].size && z->texts == 3;
+	(void)nr_ue_send_text(&z->ue, NULL, NULL, 0), wait(500);
+	check(rests && still && z->texts == 4 && !strcmp(z->text, "Later") && !boxes[2].size, "no room for a text: the cell keeps it and does not call for it; it comes once there is room");
+	no_room = true, (void)nr_core_text(cells, "99910003", "1234", "After all"), wait(500);
+	const bool full = z->box.full && boxes[2].size;
+	no_room = z->box.full = false, (void)nr_ue_leave(&z->ue), z->on = false, wait(3000), z->on = true, (void)until_online(3, 20000), wait(500);
+	check(full && z->texts == 5 && !strcmp(z->text, "After all") && !boxes[2].size, "... or once the phone signs in anew");
 	nr_core_release(subs[2].at), z->deaf = true, wait(300);
 	(void)nr_core_text(cells, "99910003", "1234", "Nobody there"), wait(60000);
 	check(subs[2].pages == NR_CORE_PAGES && boxes[2].size, "no answer: paged 10 times, then no more; the text waits");

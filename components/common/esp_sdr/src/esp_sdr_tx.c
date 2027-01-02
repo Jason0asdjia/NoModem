@@ -42,12 +42,16 @@ static void tx_gain_apply(int step)
 		      tx_ladder[TX_GAIN_INDEX_MAX - step].bb, 0);
 }
 
+void (*esp_sdr_tx_settle_work)(void);
+
 void esp_sdr_tx_prepare(void)
 {
 	uint32_t settle = esp_sdr_fastlock_is_on() ? esp_sdr_retune_settle_us() : esp_sdr_turn_settle_us;
 
 	esp_sdr_tx_front_end();
-	sdr_busy_wait_us(settle);
+	const uint32_t t0 = sdr_cycles32(), wait = sdr_us_to_cycles(settle);
+	if (esp_sdr_tx_settle_work) esp_sdr_tx_settle_work();
+	while (sdr_cycles32() - t0 < wait) { }
 }
 
 void esp_sdr_tx_front_end(void)

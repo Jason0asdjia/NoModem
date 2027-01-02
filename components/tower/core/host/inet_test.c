@@ -67,17 +67,21 @@ static void up(const uint8_t *ip, size_t n)
 	pump(40);
 }
 
-/* True when the board has written exactly this packet, in hex lines, since the last call (its questions aside). */
-static bool passed(const uint8_t *ip, size_t n)
+/* The packet that the board has written, in hex lines, since the last call (its questions aside). */
+static size_t sent(uint8_t *p)
 {
-	uint8_t p[TOWER_HOST_MTU];
 	size_t size = 0;
 	out[out_size] = 0;
 	for (char *l = strtok(out, "\n"); l; l = strtok(NULL, "\n"))
 		if (strncmp(l, "ip?", 3))
 			for (l += 3; *l; l += 2) hex(l, p + size++, 1);
 	out_size = 0;
-	return size == n && (!n || !memcmp(p, ip, n));
+	return size;
+}
+static bool passed(const uint8_t *ip, size_t n)
+{
+	uint8_t p[TOWER_HOST_MTU];
+	return sent(p) == n && (!n || !memcmp(p, ip, n));
 }
 
 static void pc(const uint8_t *ip, size_t n)
@@ -136,8 +140,8 @@ int main(void)
 	static const uint8_t world[4] = {9, 9, 9, 9}, other[4] = {10, 45, 0, 3};
 	static const uint8_t syn[20] = {0x80, 0, 0, 80, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 2, 0xff, 0xff};
 	uint8_t ip[TOWER_HOST_MTU], big[TOWER_HOST_MTU], body[TOWER_HOST_MTU - 20];
-	hex("465b5ce8b199b49faa5f0a2ee238a6bc", sub.key, 16);
-	hex("cd63cb71954a9f4e48a5994e37a02baf", sub.opc, 16);
+	hex("fec86ba6eb707ed08905757b1bb44b8f", sub.key, 16);
+	hex("1006020f0a478bf6b699f15c062e42b3", sub.opc, 16);
 	strcpy(ue.sim.imsi, sub.imsi);
 	memcpy(ue.sim.key, sub.key, 16);
 	memcpy(ue.sim.opc, sub.opc, 16);
@@ -204,6 +208,20 @@ int main(void)
 	pc(ip, 120);
 	for (unsigned f = 0; f < 320; f++, clock_ms += 10) pages += tower_page(&rests, &sub, 1, f, bits) >= 0;
 	check(!pages, "a packet for nobody: no page");
+	static const uint8_t mid[20] = {0, 80, 0x80, 1, 1, 2, 3, 4, 5, 6, 7, 8, 5 << 4, 0x18, 4, 0};	/* a server's segment for a phone that has signed off */
+	for (int k = 0; k < 2; k++) {		/* nobody is connected; the other phone is */
+		struct tower_conn c = {.link = &t, .net = &rests, .subs = &sub, .count = 2, .phase = 3 /* attached */, .oldest = 0xffff};
+		uint8_t mac[TOWER_CONN_BIG];
+		const uint32_t had = tower_host_count.down, before = clock_ms;
+		out_size = 0, there[0].pages = 0, got_size = 0;
+		pc(ip, make_ip(ip, 6, world, other, mid, 20, 60)), pc(big, n);
+		for (unsigned f = 0, done = 0; f < 200 && !done; f++, clock_ms += 10) done = k ? (void)tower_conn_dl(&c, f, mac), tower_host_count.down > had : tower_page(&rests, &sub, 1, f, bits) == 0;
+		const bool soon = clock_ms - before < 700;
+		check(soon && sent(ip) == 40 && !memcmp(ip + 12, other, 4) && !memcmp(ip + 16, world, 4) && !memcmp(ip + 20, "\x80\1\0\x50\5\6\7\x08", 8) && ip[33] == 4,
+		      k ? "... the same while another phone is connected" : "a packet for a phone that is not here: dropped at once, its connection is reset, the next packet has its turn");
+		for (int i = 0; i < 4; i++) pump(40), tower_attach_retry(&t);
+		check(got_size == n, "... and arrives");
+	}
 	pc(big, n);
 	for (unsigned f = 0; f < 32 * 400; f++, clock_ms += 10) pages += tower_page(&rests, &sub, 1, f, bits) == 0;
 	check(pages == TOWER_PAGES, "a packet for a phone at rest: paged like for a text, not for ever");

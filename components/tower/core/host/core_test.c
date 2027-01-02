@@ -4,7 +4,7 @@
  * test's ue_authenticate() mirrors s3_softsim_authenticate line for line). The HSS vector, the
  * Authentication Request, the Authentication Response check and the SQN resync run end to end.
  *
- * Keys are the 3GPP TS 35.208 Test Set 1 published values, NOT a real SIM. The Authentication
+ * Keys are the 3GPP TS 35.208 Test Set 3 published values, NOT a real SIM. The Authentication
  * Request bytes are also written for an independent tshark (nas-eps) decode in build.sh. */
 
 #include "tower_core.h"
@@ -109,12 +109,12 @@ static size_t build_sc_mme(const uint8_t *nas, size_t n, int mme, uint8_t *out)
 
 int main(void)
 {
-	printf("=== tower_core peer test (TS 35.208 Set 1, UE USIM peer) ===\n");
+	printf("=== tower_core peer test (TS 35.208 Set 3, UE USIM peer) ===\n");
 
 	struct tower_sub sub = { .amf = {0x80, 0x00}, .sqn = 32 };
 	strcpy(sub.imsi, "001010000000001");
-	hex("465b5ce8b199b49faa5f0a2ee238a6bc", sub.key, 16);
-	hex("cd63cb71954a9f4e48a5994e37a02baf", sub.opc, 16);	/* OPc from OP, Set 1. */
+	hex("fec86ba6eb707ed08905757b1bb44b8f", sub.key, 16);
+	hex("1006020f0a478bf6b699f15c062e42b3", sub.opc, 16);	/* OPc from OP, Set 3. */
 	uint64_t ue_slots[32] = {0};				/* Fresh UE. */
 
 	uint8_t sn_id[3];
@@ -128,11 +128,11 @@ int main(void)
 	check(tower_plmn("208930000000001", plmn) == -EACCES && tower_plmn("310260000000001", plmn) == -EACCES &&
 	      tower_plmn("002010000000001", plmn) == -EACCES && tower_plmn("9997", plmn) == -EACCES &&
 	      tower_plmn("", plmn) == -EACCES && tower_plmn("001x1", plmn) == -EACCES, "other and malformed IMSIs refused");
-	{	/* K_ASME for 999-70, for kasme_check.py's independent calculation (TS 35.208 Set 1: public values). */
+	{	/* K_ASME for 999-70, for kasme_check.py's independent calculation (TS 35.208 Set 3: public values). */
 		struct tower_sub s = sub;
 		struct tower_av v;
 		uint8_t r[16];
-		hex("23553cbe9637a89d218ae64dae47bf35", r, 16);
+		hex("9f7c8d021accf4db213ccff0c7f71a6a", r, 16);
 		check(tower_hss_vector(&s, 0, r, sn_999, &v) == 0, "HSS vector for 999-70");
 		FILE *k = fopen("kasme_99970.txt", "w");
 		const struct { const uint8_t *p; size_t n; } out[] = {{s.key, 16}, {s.opc, 16}, {v.rand, 16}, {v.autn, 16},
@@ -160,7 +160,7 @@ int main(void)
 
 	/* 2. HSS vector -> Authentication Request -> UE USIM -> Authentication Response. */
 	uint8_t rand1[16];
-	hex("23553cbe9637a89d218ae64dae47bf35", rand1, 16);	/* Set 1 RAND. */
+	hex("9f7c8d021accf4db213ccff0c7f71a6a", rand1, 16);	/* Set 3 RAND. */
 	struct tower_av av;
 	check(tower_hss_vector(&sub, 0, rand1, sn_id, &av) == 0, "HSS vector");
 
@@ -296,18 +296,18 @@ int main(void)
 	}
 
 	/* A start line's cards. */
-#define KEYS " 465b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf"
+#define KEYS " fec86ba6eb707ed08905757b1bb44b8f 1006020f0a478bf6b699f15c062e42b3"
 	static const struct { const char *line; int cards, end; } lines[] = {
 		{"", 0, 0}, {"001010000000001" KEYS "  ", 1, 0}, {" 001010000000001" KEYS " 001010000000002" KEYS, 2, 0}, {"001010000000001" KEYS " 001010000000002" KEYS " 001010000000003" KEYS, 2, -EINVAL},
 		{"001010000000001" KEYS " 999700000000001" KEYS, 1, -EINVAL}, {"228010000000001" KEYS, 0, -EACCES}, {"00101000000001" KEYS, 0, -EINVAL}, {"001010000000001" KEYS "f", 0, -EINVAL},
-		{"001010000000001 g65b5ce8b199b49faa5f0a2ee238a6bc cd63cb71954a9f4e48a5994e37a02baf", 0, -EINVAL}, {"001010000000001" KEYS " 5", 1, -EINVAL}};
+		{"001010000000001 gec86ba6eb707ed08905757b1bb44b8f 1006020f0a478bf6b699f15c062e42b3", 0, -EINVAL}, {"001010000000001" KEYS " 5", 1, -EINVAL}};
 	int wrong = 0;
 	for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
 		struct tower_sub two[2];
 		const char *at = lines[i].line;
 		int k = 0, got;
 		while ((got = tower_card(&at, k < 2 ? &two[k] : NULL, k ? two[0].imsi : NULL)) > 0) k++;
-		wrong += k != lines[i].cards || got != lines[i].end || (k && (two[k - 1].key[0] != 0x46 || two[k - 1].opc[15] != 0xaf || two[k - 1].amf[0] != 0x80 || two[k - 1].imsi[14] != '0' + k));
+		wrong += k != lines[i].cards || got != lines[i].end || (k && (two[k - 1].key[0] != 0xfe || two[k - 1].opc[15] != 0xb3 || two[k - 1].amf[0] != 0x80 || two[k - 1].imsi[14] != '0' + k));
 	}
 	check(!wrong, "the cards of a start line: one, two of one network; too many, foreign and malformed ones");
 

@@ -26,6 +26,7 @@ struct tower_ue {
 	uint32_t nas_dl, nas_ul;	/* Next NAS COUNTs */
 	uint8_t ksi, eea;
 	bool here;			/* Attached: the keys count */
+	bool connected;			/* NB-IoT, several at a time: no page */
 	bool texts;			/* ... combined, or for "SMS only": it takes text messages over NAS (TS 24.301 5.5.1.3) */
 	uint8_t ref, pages;		/* The last text's reference; pages in a row without an answer */
 };
@@ -41,6 +42,7 @@ struct tower_net {
 	uint8_t t3412;		/* GPRS timer octet (TS 24.008 10.5.7.3); 0xe0: no periodic update */
 	bool cipher;		/* EEA2 when the UE has it, else EEA0 */
 	bool nb;		/* NB-IoT */
+	bool crowded;		/* ... all places are taken, others wait: a quiet device rests sooner */
 	const char *apn;	/* For a UE that names none; length-prefixed labels, "\3lab" (at most 32 bytes) */
 	const char *host;	/* The one name DNS resolves, to ip: "\5tower\3lab" */
 	struct tower_ue *ues;	/* One a card; NULL: nothing is kept, an idle phone attaches anew, no text goes down */
@@ -69,6 +71,7 @@ enum {
 #endif
 	TOWER_TX_PDUS = 16,	/* AMD PDUs of one SDU */
 	TOWER_UL_BYTES = 173,	/* The largest uplink block granted (TBS 1384) */
+	TOWER_NB_PAGES = 4,	/* ... for a packet, which holds up those of the other devices: 9 s */
 	TOWER_PAGES = 20, TOWER_PAGING_CYCLE = 32, TOWER_NB_PAGING_CYCLE = 128,	/* Pages for one text; frames, SIB2's (and nB = T: subframe 9) */
 	TOWER_REFUSAL_BYTES = 160,	/* ... and no refusal joins when more than this would wait: three RSTs */
 };
@@ -176,6 +179,11 @@ bool tower_attach_retry(struct tower_link *t);
 
 /* An IPv4 packet of card who's phone becomes its answer in place (ping, DNS, a refusal). Returns its size, 0 for none. The 5G cell uses it too. */
 size_t tower_answer_ip(const struct tower_net *net, unsigned who, uint8_t *ip, size_t size, size_t capacity);
+#ifdef TOWER_HOST
+/* A packet of the PC's for none of the phones that are here (bit k: card k's) is dropped, or it holds up the others; the PC is told to end its connection. */
+void tower_strangers(const struct tower_net *net, uint32_t here);
+void tower_kept_strangers(const struct tower_net *net, unsigned count);	/* the same by net's ues */
+#endif
 /* The packets it was given, and those of them that it dropped: no plain IPv4 packet, a wrong checksum, not from the phone's address or to many. hops: the last one's. */
 extern struct tower_ip_count { uint32_t all, odd, sum, address; uint8_t hops; } tower_ip_count;
 

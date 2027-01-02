@@ -59,6 +59,6 @@ struct dect_heard {
 bool dect_find(struct dect_heard *h, int from, int to, void *work);
 /* Its control field: type (0: not read) and shape. */
 int dect_control(struct dect_heard *h, void *work, int16_t *room);
-/* Its block, bytes; 0: not read. */
+/* Its block, bytes; 0: not read. room: twice DECT_ROOM here, for both cores. */
 int dect_block(struct dect_heard *h, uint32_t network, uint8_t *out, void *work, int16_t *room);
 #endif

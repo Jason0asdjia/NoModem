@@ -76,10 +76,11 @@ bool tower_conn_live(const struct tower_conn *c);
 
 /* Is subframe 1 of this frame for preambles, not for the SR? Without a connection always. With one, two frames in five
  * once the UE is quiet: a UE that lost the link or got no answer to its SRs comes back by random access only (TS 36.321
- * 5.4.4), up to 10 preambles 1 to 4 frames apart, and any such spacing meets this pattern within five. */
+ * 5.4.4), up to 10 preambles 1 to 4 frames apart, and any such spacing meets this pattern within five.
+ * It shifts every 16 frames: the S3 phone tries anew every 30 frames or so, and could miss a fixed one each time. */
 static inline bool tower_conn_preamble(const struct tower_conn *c, uint32_t frame)
 {
-	return !tower_conn_live(c) || ((int32_t)(frame - c->heard) >= TOWER_CONN_QUIET && frame % 5U < 2U);
+	return !tower_conn_live(c) || ((int32_t)(frame - c->heard) >= TOWER_CONN_QUIET && (frame + frame / 16U) % 5U < 2U);
 }
 
 /* A decoded Msg3 (7 bytes): TOWER_MSG3_REQUEST for an RRCConnectionRequest (00, then the message: UL-CCCH c1's second

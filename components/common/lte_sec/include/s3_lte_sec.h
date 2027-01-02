@@ -31,6 +31,10 @@ enum { S3_LTE_ALG_NAS_ENC = 0x01, S3_LTE_ALG_NAS_INT = 0x02 };
 void s3_lte_nas_key(const uint8_t kasme[32], uint8_t distinguisher, uint8_t algorithm,
 		    uint8_t key[16]);
 
+/* AES-CMAC (NIST SP 800-38B), all 16 bytes; AES-CTR (SP 800-38A) from this counter on, which moves; in and out may be the same. */
+void s3_lte_cmac(const uint8_t key[16], const uint8_t *msg, size_t size, uint8_t mac[16]);
+void s3_lte_ctr(const uint8_t key[16], uint8_t counter[16], const uint8_t *in, size_t bytes, uint8_t *out);
+
 /* 128-EIA2 (TS 33.401 B.2.3): CMAC over COUNT || BEARER || DIRECTION || 0^26 || MESSAGE, first 32 bits.
  * Returns 0. */
 int s3_lte_eia2(const uint8_t key[16], uint32_t count, uint8_t bearer, uint8_t direction,

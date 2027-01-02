@@ -6,7 +6,7 @@
  * vendor_word() follows libphy's rfpll_set_freq (esp-idf v6.1.1, esp32s3/libphy.a, phy_rfpll.o) instruction by
  * instruction; the vectors below were worked out by hand from that listing. Checked over the whole tuning range,
  * on both sides of the 2210 MHz divider change: the word, what is left at the RF, and that no other request in
- * whole kHz comes nearer.
+ * whole kHz comes nearer; and the nearest of all words (esp_sdr_pll_fine) likewise.
  */
 
 #include <math.h>
@@ -88,6 +88,10 @@ static double tune(uint32_t mhz, int32_t fofs_khz, int32_t ppb, int32_t *rf_hz)
 		CHECK(fabsl(vendor_hz(o, ppb) - want) > fabsl(err) - 2.0L, "%u MHz %d ppb: request %+d kHz is nearer", mhz, ppb, d);
 	}
 	if (ppb == 0 && fofs_khz == 0) CHECK(khz == 0, "%u MHz: %+d kHz asked for on a perfect crystal", mhz, khz);
+	uint32_t word;   /* without the vendor's call: within half a step, 229 Hz, and said so */
+	const int32_t fine = esp_sdr_pll_fine(mhz, fofs_khz, ppb, &word);
+	const long double at = 30e6L / 65536 * (32 * 65536 + word) * (1 + ppb * 1e-9L) - want;
+	CHECK(fabsl(at) < 231.0L && fabsl(at * (divided ? 5.0L / 6.0L : 1.0L) - fine) < 2.0L, "%u MHz %d ppb: nearest word %.0Lf Hz off, said %d at the RF", mhz, ppb, at, fine);
 	if (rf_hz) *rf_hz = res;
 	return (double)err;
 }

@@ -199,7 +199,7 @@ static int send_text(struct tower_link *t)
 	p[0] = 0x07, p[1] = dl_nas_transport, p[2] = b->size;
 	memcpy(p + 3, b->cp, b->size);
 	p[3 + 4] = ++kept(t)->ref;
-	t->texting = true;
+	t->texting = true, t->net->post.boxes[t->who].tries++;
 	return send_nas(t, hdr_ciphered, nas, 3U + b->size);
 }
 
@@ -215,7 +215,7 @@ static int send_next(struct tower_link *t)
 		return send_nas(t, t->nas_on ? hdr_ciphered : 0, nas, n);
 	}
 	if (t->state == TOWER_ATTACH_ACTIVE && !t->texting && kept(t) && kept(t)->texts && t->net->post.boxes &&
-	    t->net->post.boxes[t->who].size) return send_text(t);
+	    nr_box_go(&t->net->post.boxes[t->who])) return send_text(t);
 	if (t->state != TOWER_ATTACH_CLOSING) return t->waiting && t->state < TOWER_ATTACH_CLOSING ? send_packet(t) : 0;
 	size_t pos = start_rrc(t, S3_LTE_RRC_DL_CONNECTION_RELEASE);
 	write_bits(t->tx.sdu + 1, &pos, 1, 1 + 2 + 3 + 2);	/* c1, r8, no optional field, cause other */
@@ -531,7 +531,7 @@ int tower_text(const struct tower_net *net, const char *to, const char *text)
 
 static bool waits(const struct tower_net *net, unsigned who)
 {
-	return net->post.boxes && net->post.boxes[who].size && net->ues[who].here && net->ues[who].texts && net->ues[who].pages < TOWER_PAGES;
+	return net->post.boxes && nr_box_waits(&net->post.boxes[who]) && net->ues[who].here && net->ues[who].texts && net->ues[who].pages < TOWER_PAGES;
 }
 
 bool tower_text_waits(const struct tower_net *net, int but)
@@ -546,7 +546,7 @@ static bool packet_waits(const struct tower_net *net, unsigned who)
 #ifdef TOWER_HOST
 	uint8_t ue[4];
 	ue_address(net, who, ue);
-	return net->ues[who].here && net->ues[who].pages < TOWER_PAGES && tower_host_waits(ue);
+	return net->ues[who].here && tower_host_waits(ue, net->ues[who].pages < (net->nb ? TOWER_NB_PAGES : TOWER_PAGES));
 #else
 	return (void)net, (void)who, false;
 #endif
@@ -554,11 +554,15 @@ static bool packet_waits(const struct tower_net *net, unsigned who)
 
 int tower_page(const struct tower_net *net, const struct tower_sub *subs, unsigned count, uint32_t frame, uint8_t out[TOWER_PAGE_BYTES])
 {
+#ifdef TOWER_HOST
+	if (out) tower_kept_strangers(net, count);
+#endif
 	for (unsigned i = 0; net->ues && i < count; i++) {
 		/* The frame: IMSI mod 1024 mod T (TS 36.304 7.1); NB-IoT, where nB is T / 2: twice the IMSI mod 4096 mod T / 2. */
 		const unsigned cycle = net->nb ? TOWER_NB_PAGING_CYCLE : TOWER_PAGING_CYCLE;
-		if ((strtoull(subs[i].imsi, NULL, 10) * (net->nb ? 2 : 1) - frame) % cycle || (!waits(net, i) && !packet_waits(net, i))) continue;
+		if (!net->ues[i].here || net->ues[i].connected || (strtoull(subs[i].imsi, NULL, 10) * (net->nb ? 2 : 1) - frame) % cycle || (!waits(net, i) && !packet_waits(net, i))) continue;
 		if (net->ues[i].pages >= 3U && frame / cycle % (512U / cycle)) continue;	/* it may be out of reach for a while: then every 5 s */
+		if (!out) return (int)i;
 		/* PCCH-Message (TS 36.331 6.2.2): Paging with a list of one record: S-TMSI, packet side. PCCH-Message-NB is the same but for that last bit. */
 		const uint8_t id[5] = {net->mme[2], net->tmsi[0], net->tmsi[1], net->tmsi[2], (uint8_t)(net->tmsi[3] + i)};
 		size_t pos = 0;
@@ -832,6 +836,25 @@ size_t tower_answer_ip(const struct tower_net *net, unsigned who, uint8_t *ip, s
 	return header + n;
 }
 
+#ifdef TOWER_HOST
+void tower_strangers(const struct tower_net *net, uint32_t here)
+{
+	size_t size, n;
+	uint8_t *const ip = tower_host_stranger(net->ue_ip, here, &size);
+	if (!ip || ip[9] != 6) return;
+	struct tower_net pc = *net;		/* the PC as the phone, and the phone's address as one of the cell's: a reset */
+	memcpy(pc.ue_ip, ip + 12, 4), memcpy(pc.ip, ip + 16, 3);
+	if ((n = tower_answer_ip(&pc, 0, ip, size, size))) tower_host_up(ip, n);
+}
+
+void tower_kept_strangers(const struct tower_net *net, unsigned count)
+{
+	uint32_t here = 0;
+	for (unsigned i = 0; net->ues && i < count; i++) here |= (uint32_t)net->ues[i].here << i;
+	if (net->ues) tower_strangers(net, here);
+}
+#endif
+
 bool tower_attach_ping(struct tower_link *t, uint16_t number, size_t size)
 {
 	enum { header = 20, icmp = 8 };
@@ -905,6 +928,7 @@ static void deliver(void *context, const uint8_t *sdu, size_t size)
 	if (t->state == TOWER_ATTACH_RECONF && t->done == (done_reconf | done_attach)) {
 		t->state = TOWER_ATTACH_ACTIVE;
 		if (kept(t)) kept(t)->here = true, kept(t)->texts = t->combined, kept(t)->pages = 0;
+		if (kept(t) && t->net->post.boxes) t->net->post.boxes[t->who].full = false;	/* signed in anew: one more try */
 	}
 	if (d->lcid != TOWER_DRB_LCID || (t->net->nb && t->waiting == before)) wipe(pdu, size);	/* else an answer lies there */
 }

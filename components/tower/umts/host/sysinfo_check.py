@@ -3,7 +3,7 @@
 """sysinfo_check.py < the 16 BCH blocks that `chain bch` prints: puts the system information together (25.331 10.2.48) and lets tshark read each block type."""
 import re, struct, subprocess, sys
 WANT = {'mib': ['sibSb-ReferenceList: 5 items', 'Digit: 1'], 'sib1': ['cn-DomainSysInfoList: 2 items'], 'sib3': ['cellBarred: notBarred', 'accessClassBarredList: 16 items'],
-        'sib5': ['prach-SystemInformationList: 1 item', 'channelisationCode256: 3'], 'sib7': ['expirationTimeFactor: 8'], 'sib11': ['primaryScramblingCode: 173']}
+        'sib5': ['prach-SystemInformationList: 1 item', 'channelisationCode256: 3', 'primaryCPICH-TX-Power: %d' % (int(sys.argv[1]) + (0 - 20) / 4)], 'sib7': ['expirationTimeFactor: 8'], 'sib11': ['primaryScramblingCode: 173']}
 BAD = re.compile(r'malformed|dissector bug|exception|out of range|extraneous|not decoded', re.I)
 got = {}
 for sfn, line in enumerate(sys.stdin):

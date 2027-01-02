@@ -42,6 +42,7 @@ enum { pdPASS = 1, pdTRUE = 1, portMAX_DELAY = -1 };
 #define pdMS_TO_TICKS(ms) (ms)
 int xTaskCreatePinnedToCore(void (*task)(void *), const char *name, unsigned stack, void *arg, int priority, TaskHandle_t *handle, int core);
 void vTaskDelay(uint32_t ticks);
+#define vTaskPrioritySet(task, priority) ((void)(priority))
 void vTaskDelete(TaskHandle_t task);
 QueueHandle_t xQueueCreate(unsigned length, unsigned size);
 int xQueueSend(QueueHandle_t q, const void *item, int wait), xQueueReceive(QueueHandle_t q, void *item, int wait);

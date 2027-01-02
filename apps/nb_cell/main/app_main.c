@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* nb_cell: the ESP32-S3 as a small NB-IoT test cell (components/tower/nb): band 1, 2140.0 / 1950.0 MHz, a carrier of 200 kHz of its own. One device at a
- * time signs in with a test card, gets an address and answers to pings and DNS from the cell itself, and the internet through scripts/lab/internet.py on the
+/* nb_cell: the ESP32-S3 as a small NB-IoT test cell (components/tower/nb): band 1, 2140.0 / 1950.0 MHz, a carrier of 200 kHz of its own. Devices
+ * with test cards sign in, four connected at the same time; each gets an address and answers to pings and DNS from the cell itself, and the internet through scripts/lab/internet.py on the
  * PC, all of it over the control plane. It transmits only in a build with NB_CELL_ALLOW_TX, only after the start line
  *   s <seconds> <step> <barred> <gain> [<cell's number, 0 to 503>] [<IMSI> <K> <OPc>] ...
- * step: transmit power, 0 (weakest) to 17. barred 1: no device may use it. gain: the receiver's, 0 to 90. Up to three cards of one test network (001,
+ * step: transmit power, 0 (weakest) to 17. barred 1: no device may use it. gain: the receiver's, 0 to 90. Up to eight cards of one test network (001,
  * 999), never printed; without one the network is 001-01 and nobody can sign in. While it runs: t <number> <text>, a text (99910001: the first card's device);
- * p <seconds>, the cell pings the device so often (0: no more). It ends when the time is over or at any other key; then the board restarts, silent.
+ * p <seconds>, the cell pings each connected device so often (0: no more). It ends when the time is over or at any other key; then the board restarts, silent.
  * Core 1 sends, or listens in the silences of the timetable (nb_site.h). Core 0 makes the subframes ahead of their time, and beside that reads what was heard. */
 #include <math.h>
 #include <stdio.h>
@@ -55,7 +55,7 @@ static struct {
 	double tune;				/* ... and 1 us of true time in the clock's; Hz: the devices' carrier over the receiver's */
 	double hz;
 	uint32_t missed, most;			/* subframes not made in time; the most cycles a bank took */
-	int32_t spare, lead;			/* the least left before the driver's deadline; before a stream's start */
+	int32_t ready, spare, lead;			/* the fewest subframes that were ready, the one that plays among them, in the last 5 s; the least left before the driver's deadline; before a stream's start */
 	float level;				/* the loudest silence, */
 	uint16_t top;				/* its largest sample */
 	uint32_t late, deaf;			/* banks; silences not listened to */
@@ -191,7 +191,7 @@ static void ear_task(void *arg)
 }
 
 static TaskHandle_t core, hearing;
-static char typed[320];		/* three cards */
+static char typed[64 + 82 * NB_CARDS];		/* a start line */
 static volatile bool start;		/* a start line, for core 1 */
 
 static int have;		/* cards */
@@ -251,6 +251,7 @@ static void core_task(void *arg)
 			if (quiet) resumes = next + quiet;
 			ring[next % ahead].quiet = quiet, ring[next % ahead].ppb = ppb;
 			nb_wave_make(&ring[next % ahead].w, s, phase, turns), phase += turns, phase -= floor(phase);
+			if (next >= ahead && !g.silence && (int32_t)(next - g.n) < g.ready) g.ready = (int32_t)(next - g.n);	/* (in a silence there is more time than that) */
 			ring[next % ahead].next = next + 1U;
 		}
 		(void)tower_host_down((const uint8_t[4]){0}, NULL, 0);	/* reads the port */
@@ -258,11 +259,11 @@ static void core_task(void *arg)
 		if (now - said < 5000 || start) continue;
 		said = now;
 		if (g.on) {
-			P("nb: %lu s, crystal %ld ppb, not in time %lu, banks late %lu, %ld cycles spare, back %ld us early; silences %lu (%lu deaf), noise and signal %.0f, top %u of 512; knocks %lu, answers %lu, up %lu (%lu bad), down %lu (%lu bad), pages %lu; pings %lu, answered %lu, lost %lu, the last in %lu ms; heap %u\n",
+			P("nb: %lu s, crystal %ld ppb, not in time %lu, banks late %lu, %ld cycles spare, back %ld us early; silences %lu (%lu deaf), noise and signal %.0f, top %u of 512; knocks %lu, answers %lu, up %lu (%lu bad), down %lu (%lu bad), pages %lu; pings %lu, answered %lu, lost %lu, the last in %lu ms; heap %u at the lowest, now a piece of %u at the most; at least %ld of %d subframes ready\n",
 				    (unsigned long)(g.n / 1000U), (long)esp_sdr_get_freq_corr_ppb(), (unsigned long)g.missed, (unsigned long)g.late, (long)g.spare, (long)(g.lead / 240), (unsigned long)ear.turn, (unsigned long)g.deaf, (double)g.level, (unsigned)g.top,
 				    (unsigned long)nb_site_count.knocks, (unsigned long)nb_site_count.answers, (unsigned long)nb_site_count.up, (unsigned long)nb_site_count.up_bad, (unsigned long)nb_site_count.down,
 				    (unsigned long)nb_site_count.down_bad, (unsigned long)nb_site_count.pages, (unsigned long)nb_site_count.pings, (unsigned long)nb_site_count.pongs, (unsigned long)nb_site_count.lost,
-				    (unsigned long)nb_site_count.round, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)), g.level = 0, g.top = 0;
+				    (unsigned long)nb_site_count.round, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (long)g.ready, ahead), g.ready = ahead, g.level = 0, g.top = 0;
 			P("nb: packets: %lu from the devices (the last with %u hops left), dropped %lu odd, %lu with a wrong sum, %lu of a wrong address; %lu to the PC, %lu from it, the PC %s\n", (unsigned long)tower_ip_count.all,
 			  tower_ip_count.hops, (unsigned long)tower_ip_count.odd, (unsigned long)tower_ip_count.sum, (unsigned long)tower_ip_count.address, (unsigned long)tower_host_count.up, (unsigned long)tower_host_count.down,
 			  tower_host_on() ? "answers" : "is SILENT");
@@ -294,7 +295,7 @@ static void cell_task(void *arg)
 		const char *const of = have ? subs[0].imsi : "00101";
 		cell = (struct nb_cell){.pci = number, .mcc = (uint16_t)((of[0] & 15) * 100 + (of[1] & 15) * 10 + (of[2] & 15)), .mnc = (uint16_t)((of[3] & 15) * 10 + (of[4] & 15)), .tac = (uint16_t)(1 + (uint32_t)starts % 65000) /* another area each time: a device that was here reports, and learns that it is forgotten */, .id = 1, .barred = v[2], .starts = (uint32_t)starts,
 					.nrs_dbm = (int8_t)lrintf((float)esp_sdr_tx_power((int)v[1]) / 4.0f - 10.8f)};	/* of 12 tones, one */
-		g.end = (uint32_t)v[0] * 1000U, g.spare = g.lead = INT32_MAX, g.stop = false, wanted = ppb, g.begin = true;
+		g.end = (uint32_t)v[0] * 1000U, g.spare = g.lead = INT32_MAX, g.ready = ahead, g.stop = false, wanted = ppb, g.begin = true;
 		while (g.begin || ring[ahead - 1].next != ahead) vTaskDelay(1);
 		start = false;		/* a key ends it */
 		const int rc = sending((int)v[1], (int)v[3], ppb);

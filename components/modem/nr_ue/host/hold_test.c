@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* The phone behind lte_netif for minutes (nr_hold.c, nr_connect.c, nr_air.c as they are) with the cell's core (nr_core.c), on a clock that only moves by what
  * they do. Made up: the signals (a slot is heard or lost), the search, the access, and the cell's loop, which does one thing at a time as nr_gnb.c. What is
- * tried: rest and page, texts, packets, a cell that goes away, forgets, refuses, a crystal that warms up and cools down. Card: TS 35.208 test set 1, network 001-01. */
+ * tried: rest and page, texts, packets, a cell that goes away, forgets, refuses, a crystal that warms up and cools down. Card: TS 35.208 test set 3, network 001-01. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -13,4 +13,4 @@ static void call(const char *name, struct wcdma_job *j)
 }
 void wcdma20_run_plain(struct wcdma_job *j) { call("wcdma20_run_plain", j); }
 void wcdma20_run_sch(struct wcdma_job *j) { call("wcdma20_run_sch", j); }
-void umts_cell_said(const char *what, const uint8_t *b, unsigned size) { (void)what, (void)b, (void)size; }
+__attribute__((weak)) void umts_cell_said(const char *what, const uint8_t *b, unsigned size) { (void)what, (void)b, (void)size; }

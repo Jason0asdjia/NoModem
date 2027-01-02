@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Host peer test of tower_attach (who may attach, the attach after authentication, detach, release) against the phone side: the UE's MAC, RLC,
  * PDCP, RRC, NAS, soft SIM and user plane from components/modem/lte_ue, unchanged. Every MAC PDU also goes to
- * attach_<run>.txt for an independent tshark decode (attach_test.sh). Keys: TS 35.208 Test Set 1 (published). */
+ * attach_<run>.txt for an independent tshark decode (attach_test.sh). Keys: TS 35.208 Test Set 3 (published). */
 #include "tower_attach.h"
 #include "tower_dl.h"
 #include "s3_lte_up.h"
@@ -852,6 +852,53 @@ static void network_asks(void)
 	check(asked("0761430154", ""), "EMM information: no answer");
 }
 
+/* What the phone answers to a text, by hand; is it called for one while it rests? */
+static void phone_says(const uint8_t *cp, size_t size)
+{
+	uint8_t pdu[S3_LTE_SRB_PDU_BYTES], srb;
+	const int k = s3_lte_srb1_text(&ue.s, cp, size, &srb, pdu, sizeof(pdu));
+	if (k > 0) ue_queue(srb, pdu, (size_t)k);
+	pump(20);
+}
+static bool called(const struct tower_net *net)
+{
+	uint8_t page[TOWER_PAGE_BYTES];
+	bool yes = false;
+	tower_attach_release(&t), pump(5);
+	net->ues[0].pages = 0;
+	for (unsigned f = 0; f < 32; f++) yes |= tower_page(net, &sub, 1, f, page) == 0;
+	return yes;
+}
+
+/* A phone that refuses its text, has no room for it, says nothing at all. */
+static void unwanted(const struct tower_net *net)
+{
+	struct nr_box *const box = net->post.boxes;
+	const unsigned had = told.n;
+	s3_lte_texts = NULL;
+	bool ok = tower_text(net, "99910001", "Refused") == 0 && (pump(20), box->size);
+	phone_says((const uint8_t[]){0x89, 1, 4, 4, net->ues[0].ref, 1, 41}, 7);
+	check(ok && !box->size && !called(net), "a text that the phone refuses (RP-ERROR, cause 41): dropped, not called for it again");
+
+	ok = service(net, "tmp", false) && tower_text(net, "99910001", "Full") == 0 && (pump(20), box->size);
+	close_log();
+	phone_says((const uint8_t[]){0x89, 1, 4, 4, net->ues[0].ref, 1, 22}, 7);
+	ok &= box->size && !called(net) && service(net, "tmp", false) && (pump(20), box->size);
+	close_log();
+	s3_lte_texts = &phone_texts;
+	const uint8_t ref = net->ues[0].ref;
+	phone_says((const uint8_t[]){0x19, 1, 2, 6, 77}, 5);
+	check(ok && told.n == had + 1 && !strcmp(told.text, "Full") && !box->size && net->ues[0].ref == (uint8_t)(ref + 1), "no room for it (22): it waits, no call, nor again by itself; once there is room (RP-SMMA) it comes");
+
+	s3_lte_texts = NULL;
+	unsigned calls = 0;
+	(void)tower_text(net, "99910001", "Silence"), pump(20);
+	for (; calls < 20 && called(net); calls++) (void)service(net, "tmp", false), pump(20), close_log();
+	check(calls == 5 && !box->size && told.n == had + 1, "never a report: it went out five times, then no more calls");
+	(void)service(net, "tmp", false), close_log();
+	s3_lte_texts = &phone_texts;
+}
+
 static void texts(const char *run, const char *back, const struct tower_net *base)
 {
 	static struct tower_ue ues[2];
@@ -869,6 +916,8 @@ static void texts(const char *run, const char *back, const struct tower_net *bas
 	s3_lte_texts = &phone_texts;
 	const struct s3_lte_attach_request r = {.imsi = sub.imsi, .transaction = 0, .plmn_index = 1, .eea_algorithms = 0xa0, .eia_algorithms = 0x20, .pdn_pco = true, .texts = true};
 	const int k = s3_lte_attach_srb1(&r, pdu, sizeof(pdu)), n = tower_rrc_setup_complete_nas(pdu + 1, (size_t)k - 5, nas, sizeof(nas));
+	uint8_t first[sizeof(nas)];
+	memcpy(first, nas, sizeof(nas));
 	connect(&net);
 	ue.rx.srb2 = true;
 	const bool known = n > 0 && tower_attach_initial(&t, &sub, 1, 0, nas, (size_t)n, &ksi) == 0 && challenge(&sub, ksi) == 0;
@@ -930,6 +979,7 @@ static void texts(const char *run, const char *back, const struct tower_net *bas
 	close_log();
 	tower_attach_release(&t), pump(5);
 	check(service(&net, "tmp", false), "and a second time");
+	unwanted(&net);
 	uint8_t leave[sizeof(detach_request)];
 	memcpy(leave, detach_request, sizeof(leave));
 	leave[2] = 0x19;	/* switched off */
@@ -937,6 +987,14 @@ static void texts(const char *run, const char *back, const struct tower_net *bas
 	close_log();
 	check(!ues[0].here && !service(&net, "tmp", false), "after a detach: no more");
 	close_log();
+	if (!base->cipher) { s3_lte_texts = NULL; return; }	/* (once is enough, and the next run keeps its keys: tshark guesses at what is ciphered) */
+	/* A phone that had no room was switched off and on: one more try */
+	(void)tower_text(&net, "99910001", "After all"), boxes[0].full = true;
+	const unsigned had = told.n;
+	connect(&net);
+	ue.rx.srb2 = true;
+	check(tower_attach_initial(&t, &sub, 1, 0, first, (size_t)n, &ksi) == 0 && challenge(&sub, ksi) == 0 && tower_attach_begin(&t, first, (size_t)n, &av) == 0 && (pump(100), t.state == TOWER_ATTACH_ACTIVE) &&
+	      told.n == had + 1 && !strcmp(told.text, "After all") && !boxes[0].size, "no room for a text, then signed in anew: it comes once more");
 	s3_lte_texts = NULL;
 }
 
@@ -1274,8 +1332,8 @@ static void fuzz(void)
 
 int main(int argc, char **argv)
 {
-	hex("465b5ce8b199b49faa5f0a2ee238a6bc", sub.key, 16);
-	hex("cd63cb71954a9f4e48a5994e37a02baf", sub.opc, 16);
+	hex("fec86ba6eb707ed08905757b1bb44b8f", sub.key, 16);
+	hex("1006020f0a478bf6b699f15c062e42b3", sub.opc, 16);
 	strcpy(ue.sim.imsi, sub.imsi);
 	memcpy(ue.sim.key, sub.key, 16);
 	memcpy(ue.sim.opc, sub.opc, 16);

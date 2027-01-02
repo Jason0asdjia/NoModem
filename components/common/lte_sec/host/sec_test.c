@@ -4,9 +4,10 @@
  *   - HMAC-SHA-256:  RFC 4231 test cases 1 and 2.
  *   - 128-EIA2:      3GPP TS 33.401 Annex C (the AES-CMAC integrity test set; via Open5GS's security-test.c).
  *   - 128-EEA2:      3GPP TS 33.401 Annex C (the AES-CTR ciphering test set; via Open5GS's security-test.c).
+ *   - AES-CMAC, AES-CTR: NIST SP 800-38B D.1 (examples 1 to 4) and SP 800-38A F.5.1.
  *   - KDF chain:     an independent implementation (srsRAN test_security_kdf.cc) for K_ASME, K_NASenc/int, K_eNB,
  *                    K_RRCenc/int and K_UPenc -- its K_ASME uses MCC 001 / MNC 01 (our test PLMN 001-01).
- *   - MILENAGE:      3GPP TS 35.208 Test Set 1 (f1, f1*, f2, f3, f4, f5, f5* and OPc; the shared onomondo-uicc code).
+ *   - MILENAGE:      3GPP TS 35.208 Test Set 3 (f1, f1*, f2, f3, f4, f5, f5* and OPc; the shared onomondo-uicc code).
  * AES and SHA-256 are the PC's here (sec_soft.h); the chip's hardware passed the same vectors on 2026-12-24. */
 
 #include "s3_lte_sec.h"
@@ -96,6 +97,23 @@ static void test_eia2_eea2(void)
 	check("128-EEA2 decipher round trip", out, plain, n);
 }
 
+/* --- NIST: the bare CMAC and CTR (DECT NR+) --- */
+static void test_nist(void)
+{
+	printf("NIST SP 800-38B D.1, SP 800-38A F.5.1:\n");
+	uint8_t key[16], text[64], out[64], counter[16];
+	static const struct { size_t n; const char *mac; } cmacs[] = {{0, "bb1d6929e95937287fa37d129b756746"}, {16, "070a16b46b4d4144f79bdd9dd04a287c"}, {40, "dfa66747de9ae63030ca32611497c827"}, {64, "51f0bebf7e3b9d92fc49741779363cfe"}};
+	unhex("2b7e151628aed2a6abf7158809cf4f3c", key, 16);
+	unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", text, 64);
+	for (unsigned i = 0; i < 4; i++) s3_lte_cmac(key, text, cmacs[i].n, out), check("AES-CMAC", out, cmacs[i].mac, 16);
+	unhex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", counter, 16);
+	s3_lte_ctr(key, counter, text, 64, out);
+	check("AES-CTR", out, "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee", 64);
+	unhex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", counter, 16);
+	s3_lte_ctr(key, counter, out, 35, out);
+	check("AES-CTR back in its place, 35 bytes", out, "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c", 35);
+}
+
 /* --- KDF chain vs an independent implementation (srsRAN), PLMN 001-01 --- */
 static void test_kdf(void)
 {
@@ -132,38 +150,39 @@ static void test_kdf(void)
 	check("K_UPenc  (low 128)", as.k_up_enc,  "9c3c92e1ddc0c8c5706cbb8f955e8263", 16);
 }
 
-/* --- MILENAGE (TS 35.208 Test Set 1), the shared onomondo-uicc code --- */
+/* --- MILENAGE (TS 35.208 Test Set 3), the shared onomondo-uicc code --- */
 static void test_milenage(void)
 {
-	printf("3GPP TS 35.208 MILENAGE Test Set 1:\n");
+	printf("3GPP TS 35.208 MILENAGE Test Set 3:\n");
 	uint8_t k[16], rand[16], sqn[6], amf[2], op[16], opc[16];
 	uint8_t mac_a[8], mac_s[8], res[16], ck[16], ik[16], ak[6], akstar[6];
 	size_t res_len = 0;
 	(void)res_len;
 
-	unhex("465b5ce8b199b49faa5f0a2ee238a6bc", k, sizeof(k));
-	unhex("23553cbe9637a89d218ae64dae47bf35", rand, sizeof(rand));
-	unhex("ff9bb4d0b607", sqn, sizeof(sqn));
-	unhex("b9b9", amf, sizeof(amf));
-	unhex("cdc202d5123e20f62b6d676ac72cb318", op, sizeof(op));
+	unhex("fec86ba6eb707ed08905757b1bb44b8f", k, sizeof(k));
+	unhex("9f7c8d021accf4db213ccff0c7f71a6a", rand, sizeof(rand));
+	unhex("9d0277595ffc", sqn, sizeof(sqn));
+	unhex("725c", amf, sizeof(amf));
+	unhex("dbc59adcb6f9a0ef735477b7fadf8374", op, sizeof(op));
 
 	milenage_opc_gen(opc, k, op);
-	check("OPc", opc, "cd63cb71954a9f4e48a5994e37a02baf", 16);
+	check("OPc", opc, "1006020f0a478bf6b699f15c062e42b3", 16);
 	milenage_f1(opc, k, rand, sqn, amf, mac_a, mac_s);
-	check("f1  MAC-A", mac_a, "4a9ffac354dfafb3", 8);
-	check("f1* MAC-S", mac_s, "01cfaf9ec4e871e9", 8);
+	check("f1  MAC-A", mac_a, "9cabc3e99baf7281", 8);
+	check("f1* MAC-S", mac_s, "95814ba2b3044324", 8);
 	milenage_f2345(opc, k, rand, res, ck, ik, ak, akstar);
-	check("f2  RES", res, "a54211d5e3ba50bf", 8);
-	check("f3  CK",  ck,  "b40ba9a3c58b2a05bbf0d987b21bf8cb", 16);
-	check("f4  IK",  ik,  "f769bcd75104460412767271 1c6d3441", 16);
-	check("f5  AK",  ak,  "aa689c648370", 6);
-	check("f5* AKstar", akstar, "451e8beca43b", 6);
+	check("f2  RES", res, "8011c48c0c214ed2", 8);
+	check("f3  CK",  ck,  "5dbdbb2954e8f3cde665b046179a5098", 16);
+	check("f4  IK",  ik,  "59a92d3b476a0443487055cf88b2307b", 16);
+	check("f5  AK",  ak,  "33484dc2136b", 6);
+	check("f5* AKstar", akstar, "deacdd848cc6", 6);
 }
 
 int main(void)
 {
 	test_hmac();
 	test_eia2_eea2();
+	test_nist();
 	test_kdf();
 	test_milenage();
 	printf("\nlte_sec: %s (%d checks failed)\n", fails ? "FAIL" : "PASS", fails);

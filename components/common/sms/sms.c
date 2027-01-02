@@ -2,6 +2,7 @@
 #include "sms.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 size_t nr_bcd(uint8_t *out, const char *digits, size_t n)
@@ -305,6 +306,26 @@ int nr_post_box(const struct nr_post *o, const char *number)
 	return -ENOENT;
 }
 
+/* The text is over: the phone has it (1), never said so (2), or 128 + why it refused it (24.011 8.2.5.4). */
+enum { box_there = 1, box_silent, box_refused = 128 };
+static void box_end(struct nr_box *b, uint8_t news) { b->size = b->tries = 0, b->full = false, b->news = news; }
+
+bool nr_box_go(struct nr_box *b)
+{
+	if (nr_box_waits(b) && b->tries >= NR_BOX_TRIES) box_end(b, box_silent);
+	return nr_box_waits(b);
+}
+
+const char *nr_box_news(struct nr_box *b)
+{
+	static char s[48];
+	const uint8_t news = b->news;
+	b->news = 0;
+	if (news < box_refused) return news == box_there ? "has it" : news ? "never reported it: dropped" : NULL;
+	(void)snprintf(s, sizeof(s), "refused it, cause %u: %s", news - box_refused, news == box_refused + NR_TEXT_FULL ? "no room, it waits" : "dropped");
+	return s;
+}
+
 int nr_post_text(const struct nr_post *o, const char *to, const char *from, const char *text)
 {
 	const int i = nr_post_box(o, to);
@@ -351,11 +372,18 @@ int nr_post_up(const struct nr_post *o, unsigned who, bool *texting, const uint8
 	if (t.kind == NR_TEXT_NONE) return -ENOTSUP;
 	if (t.kind == NR_TEXT_CP_ACK) return 0;
 	if (cp[1] == cp_data) out[0][0] = (uint8_t)nr_text_answer(true, NR_TEXT_CP_ACK, t.ti, 0, 0, out[0] + 1), answers = 1;
-	if (t.kind == NR_TEXT_REPORT && *texting) o->boxes[who].size = 0, *texting = false;
+	struct nr_box *const b = o->boxes ? &o->boxes[who] : NULL;
+	const bool refused = t.kind == NR_TEXT_FAILED && t.ti & 8;	/* (not a word about its own text) */
+	if (*texting && b && (refused || t.kind == NR_TEXT_REPORT)) {
+		*texting = false;
+		if (refused && t.cause == NR_TEXT_FULL) b->full = true, b->tries = 0, b->news = box_refused + NR_TEXT_FULL;
+		else box_end(b, refused ? (uint8_t)(box_refused + t.cause) : box_there);
+	}
+	if (t.kind == NR_TEXT_ROOM && b) b->full = false;
 	if (t.kind == NR_TEXT_ROOM) return *texting = false /* the one that waits goes again */, out[1][0] = (uint8_t)nr_text_answer(true, NR_TEXT_REPORT, t.ti, t.ref, 0, out[1] + 1), 2;
 	if (t.kind != NR_TEXT_MESSAGE) return answers;
 	const uint8_t cause = post(o, who, &t, to);
-	if (!cause && o->boxes) o->boxes[who].took = t.id;
+	if (!cause && b) b->took = t.id;
 	out[1][0] = (uint8_t)nr_text_answer(true, NR_TEXT_REPORT, t.ti, t.ref, cause, out[1] + 1);
 	return 2;
 }

@@ -29,6 +29,19 @@ static bool (*own)(char **w, int n);
 static bool on;				/* started, and not stopped yet */
 static volatile unsigned losses;	/* of the address */
 static struct lte_event_connected ours;	/* our address, the name server's */
+#ifdef CONFIG_LTE_RADIO_DECT
+enum { family = AF_INET6, address_size = sizeof(struct sockaddr_in6) };
+#include "dect_phone.h"
+#else
+enum { family = AF_INET, address_size = sizeof(struct sockaddr_in) };
+#endif
+/* An address in figures: of two at once. */
+static const char *figures(const void *address)
+{
+	static char text[2][46];
+	static int turn;
+	return inet_ntop(family, address, text[turn ^= 1], sizeof(text[0]));
+}
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -114,22 +127,29 @@ void phone_shell_signin(const struct lte_netif_config *config)
 	const esp_err_t err = lte_netif_start(phone);
 	on = err == ESP_OK;
 	const EventBits_t got = on ? xEventGroupWaitBits(events, GOT_IP | STOPPED, pdFALSE, pdFALSE, pdMS_TO_TICKS(60000)) : 0;
-	if (got & GOT_IP) P("signin: online after %d ms: address " IPSTR ", name server " IPSTR "\n", (int)(sdr_uptime_ms() - t), IP2STR(&ours.ip), IP2STR(&ours.dns));
+	if (got & GOT_IP) P("signin: online after %d ms: address %s, name server %s\n", (int)(sdr_uptime_ms() - t), figures(&ours.ip), figures(&ours.dns));
 	else P("signin: NOT online (%s)\n", err == ESP_OK ? got & STOPPED ? "stopped" : "still trying" : esp_err_to_name(err));
 	heap();
 }
 
 /* A name or an address in figures. */
-static bool address(const char *name, struct sockaddr_in *to)
+static bool address(const char *name, struct sockaddr_storage *to, ip_addr_t *bare)
 {
-	const struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
+	const struct addrinfo hints = {.ai_family = family, .ai_socktype = SOCK_STREAM};
 	struct addrinfo *res = NULL;
 	const int64_t t = sdr_uptime_ms();
 	const int err = getaddrinfo(name, NULL, &hints, &res);
 	if (err || !res) return P("name: %s: no answer (%d) after %d ms\n", name, err, (int)(sdr_uptime_ms() - t)), false;
-	memcpy(to, res->ai_addr, sizeof(*to));
+	memcpy(to, res->ai_addr, res->ai_addrlen);
 	freeaddrinfo(res);
-	P("name: %s is %s, after %d ms\n", name, inet_ntoa(to->sin_addr), (int)(sdr_uptime_ms() - t));
+	memset(bare, 0, sizeof(*bare));
+#ifdef CONFIG_LTE_RADIO_DECT
+	inet6_addr_to_ip6addr(ip_2_ip6(bare), &((const struct sockaddr_in6 *)to)->sin6_addr);
+	IP_SET_TYPE(bare, IPADDR_TYPE_V6);
+#else
+	bare->addr = ((const struct sockaddr_in *)to)->sin_addr.s_addr;
+#endif
+	P("name: %s is %s, after %d ms\n", name, figures(bare), (int)(sdr_uptime_ms() - t));
 	return true;
 }
 
@@ -144,14 +164,18 @@ static void ping_good(esp_ping_handle_t h, void *arg)
 }
 static void cmd_ping(unsigned seconds, const char *host, unsigned every)
 {
-	struct sockaddr_in to = {.sin_addr.s_addr = ours.dns.addr};
+	struct sockaddr_storage to;
 	esp_ping_config_t config = ESP_PING_DEFAULT_CONFIG();
 	const esp_ping_callbacks_t calls = {.on_ping_success = ping_good};
 	const unsigned lost = losses;
 	esp_ping_handle_t h;
-	if (host && !address(host, &to)) return;
+	config.data_size = MIN(config.data_size, LTE_UE_HOLD_MTU - 48U);	/* in one packet: our cells do not put pieces together */
+	memcpy(&config.target_addr, &ours.dns, sizeof(ours.dns));
+#ifdef CONFIG_LTE_RADIO_DECT
+	IP_SET_TYPE(&config.target_addr, IPADDR_TYPE_V6);
+#endif
+	if (host && !address(host, &to, &config.target_addr)) return;
 	memset(&pings, 0, sizeof(pings));
-	config.target_addr.addr = to.sin_addr.s_addr;
 	config.count = ESP_PING_COUNT_INFINITE, config.timeout_ms = 10000, config.interval_ms = 1000 * (every ? every : 1);
 	if (esp_ping_new_session(&config, &calls, &h) != ESP_OK || esp_ping_start(h) != ESP_OK) return P("ping: no memory\n"), (void)0;
 	for (unsigned s = 1; s <= seconds; s++) {
@@ -173,14 +197,14 @@ static void cmd_get(char *url)
 	char *path = strchr(url, '/'), *port;
 	if (path) *path++ = 0;
 	if ((port = strchr(url, ':')) != NULL) *port++ = 0;
-	struct sockaddr_in to = {0};
-	if (!address(url, &to)) return;
-	to.sin_family = AF_INET, to.sin_port = htons((uint16_t)(port ? atoi(port) : 80));
-	const int s = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_storage to = {0};
+	if (!address(url, &to, &(ip_addr_t){0})) return;
+	((struct sockaddr_in *)&to)->sin_port = htons((uint16_t)(port ? atoi(port) : 80));	/* the same place in IPv6's */
+	const int s = socket(family, SOCK_STREAM, 0);
 	const struct timeval wait = {.tv_sec = 40};
 	(void)setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
 	const int64_t t0 = sdr_uptime_ms();
-	int n = snprintf(buffer, sizeof(buffer), "GET /%s HTTP/1.0\r\nHost: %s\r\n\r\n", path ? path : "", url), rc = connect(s, (const struct sockaddr *)&to, sizeof(to));
+	int n = snprintf(buffer, sizeof(buffer), "GET /%s HTTP/1.0\r\nHost: %s\r\n\r\n", path ? path : "", url), rc = connect(s, (const struct sockaddr *)&to, address_size);
 	if (rc == 0 && n < (int)sizeof(buffer)) rc = send(s, buffer, (size_t)n, 0) == n ? 0 : -1;
 	int64_t first = 0;
 	size_t bytes = 0;
@@ -211,7 +235,7 @@ static bool run(char **w, int n)
 	else if (!strcmp(c, "off")) cmd_off();
 	else if (!strcmp(c, "wait") && n == 2) vTaskDelay(pdMS_TO_TICKS(1000U * (unsigned)atoi(w[1])));
 	else if (!strcmp(c, "ping") && n >= 2) cmd_ping((unsigned)atoi(w[1]), n > 2 && strcmp(w[2], "-") ? w[2] : NULL, n > 3 ? (unsigned)atoi(w[3]) : 1);
-	else if (!strcmp(c, "name") && n == 2) (void)address(w[1], &(struct sockaddr_in){0});
+	else if (!strcmp(c, "name") && n == 2) (void)address(w[1], &(struct sockaddr_storage){0}, &(ip_addr_t){0});
 	else if (!strcmp(c, "get") && n == 2) cmd_get(w[1]);
 	else if (!strcmp(c, "text") && n >= 3) cmd_text(w, n);
 	else return false;
@@ -219,12 +243,18 @@ static bool run(char **w, int n)
 }
 
 /* The console's `softsim load`, for a card that is not of a test network: it shows nothing of it, and a reset forgets it. */
+#ifdef CONFIG_LTE_RADIO_DECT
+static int sim_install(const char *hex, size_t len) { return on ? -1 : dect_link_set_keys(hex, len); }	/* no SIM: the network's keys */
+static bool sim_loaded(void) { return dect_link_keys() != NULL; }
+#else
 static int sim_install(const char *hex, size_t len) { return lte_netif_set_sim_profile(hex, len) == ESP_OK ? 0 : -1; }
+static bool sim_loaded(void) { return lte_netif_has_sim(); }
+#endif
 static const char *sim_clear(void) { return lte_netif_set_sim(NULL) == ESP_OK ? "SoftSIM profile empty" : "off first"; }
 
 static void console(void *arg)
 {
-	static const struct lab_shell shell = {LTE_BUILD_STAMP, sim_install, lte_netif_has_sim, sim_clear, run};
+	static const struct lab_shell shell = {LTE_BUILD_STAMP, sim_install, sim_loaded, sim_clear, run};
 	(void)arg;
 	P("%s " LTE_BUILD_STAMP " reset=%d: ready\n", title, (int)esp_reset_reason());
 	heap();

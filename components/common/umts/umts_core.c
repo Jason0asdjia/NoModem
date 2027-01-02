@@ -137,7 +137,7 @@ void umts_core_release(struct umts_core *c, uint32_t now)
 	if (c->state == UMTS_OPEN) c->repeats = release_times;
 	c->state = UMTS_CLOSING, c->sent = now, c->repeats--;
 	c->link.hold = false;
-	(void)send(c, 1, &(struct umts_rrc){.kind = UMTS_RELEASE});
+	(void)send(c, 1, &(struct umts_rrc){.kind = UMTS_RELEASE, .fast = c->on_dch});
 }
 
 /* The answer that ends this side's request. */
@@ -199,8 +199,8 @@ static void bearer(struct umts_core *c)
 {
 	/* (a call or packets, one at a time on a connection: the call's channel has no place for packets, and bearer 5 is the call's then) */
 	const bool fast = c->fast && !c->refused && UMTS_BODY >= (int)DCH_DOWN;
-	if (c->link.data || c->call || send(c, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_BEARER_SETUP, .rab = sub(c)->nsapi, .big = c->big, .fast = fast})) return;
-	c->link.data = true, c->link.big = c->big, c->link.fast = c->on_dch = fast;
+	if (c->link.data || c->call || send(c, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_BEARER_SETUP, .rab = sub(c)->nsapi, .big = c->link.big, .fast = fast})) return;
+	c->link.data = true, c->link.fast = c->on_dch = fast;
 }
 
 /* The phone has proved itself and the keys are in use: what it came for. */
@@ -217,6 +217,7 @@ static void accept(struct umts_core *c, unsigned side)
 		return;
 	}
 	if (s->request == UMTS_CM_REQUEST || s->request == UMTS_PAGE_RESPONSE) return;	/* here, too: now the text messages */
+	if (c->net->post.boxes) c->net->post.boxes[s->who].full = false;	/* signed in anew: one more try */
 	if (side == UMTS_CS) at = area(c, put(out, (const uint8_t[]){UMTS_MM, UMTS_LU_ACCEPT}, 2)), *at++ = 0x17;
 	else {
 		at = put(out, (const uint8_t[]){UMTS_GMM, UMTS_ATTACH_ACCEPT, 1 /* packets only */, c->net->t3412, 0x44 /* text messages: lowest priority */}, 5);
@@ -270,7 +271,7 @@ static void side_done(struct umts_core *c, unsigned side)
 	if (side == UMTS_CS) (void)send(c, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_SIDE_RELEASE, .domain = (uint8_t)side});
 }
 
-static uint8_t waiting(const struct umts_core *c, unsigned who) { return c->net->post.boxes ? c->net->post.boxes[who].size : 0; }
+static bool waiting(const struct umts_core *c, unsigned who) { return c->net->post.boxes && nr_box_waits(&c->net->post.boxes[who]); }
 
 static void text(struct umts_core *c, unsigned side, const uint8_t *p, size_t n)
 {
@@ -301,9 +302,9 @@ static void texts(struct umts_core *c, uint32_t now)
 		if (!nas(c, UMTS_CS, out, umts_cc(0, UMTS_CC_SETUP, 0, true, me->caller, out))) c->call = UMTS_CALL_SETUP, c->call_head = 0, me->caller[0] = 0;
 	} else if (s->step == UMTS_ACCEPTED && s->secure && s->request != UMTS_LU_REQUEST) {
 		struct nr_box *const b = &c->net->post.boxes[who];
-		if (!b->size) return;
+		if (!nr_box_go(b)) return;
 		b->cp[4] = ++me->ref;
-		c->texting = nas(c, UMTS_CS, b->cp, b->size) == 0;
+		b->tries += c->texting = nas(c, UMTS_CS, b->cp, b->size) == 0;
 	} else if ((s->step == UMTS_NOTHING || s->step == UMTS_DONE) && me->here[UMTS_CS] && now - me->paged > page_every && me->pages < page_times) {
 		me->paged = now, me->pages++;
 		(void)send(c, UMTS_SRB_CMD, &(struct umts_rrc){.kind = UMTS_PAGING2, .cause = 5 /* terminating low priority signalling */, .domain = UMTS_CS});
@@ -507,6 +508,7 @@ static void deliver(void *context, unsigned rb, uint8_t *sdu, size_t size)
 		if (c->call == UMTS_CALL_BEARER) { say(c, UMTS_CC_RELEASE_COMPLETE, UMTS_CC_NO_CHANNEL), c->call = UMTS_CALL_OVER; break; }
 		c->link.data = false;
 		if (c->link.fast) { c->link.fast = c->on_dch = false, c->refused = (uint8_t)(r.cause + 1), bearer(c); break; }	/* then on the common channels */
+		if (c->link.big) { c->link.big--, bearer(c); break; }
 		sub(c)->nsapi = 0;
 		if (c->pdp[0]) session_answer(c, UMTS_PDP_REJECT), c->pdp[0] = 0;
 		break;
@@ -518,12 +520,13 @@ static void deliver(void *context, unsigned rb, uint8_t *sdu, size_t size)
 
 void umts_core_init(struct umts_core *cores, unsigned n, const struct tower_net *net, struct umts_sub *subs, unsigned count)
 {
-	static struct umts_pdu store[UMTS_PDUS];
-	memset(store, 0, sizeof(store));
+	static struct umts_pdu store[UMTS_PDUS], in[UMTS_RX_PDUS];
+	static uint8_t work[UMTS_SDU];
+	memset(store, 0, sizeof(store)), memset(in, 0, sizeof(in));
 	for (unsigned i = 0; i < n; i++) {
 		struct umts_core *c = &cores[i];
 		*c = (struct umts_core){.uia = c->uia, .uea = c->uea, .random = c->random, .big = c->big, .fast = c->fast, .call_off = c->call_off, .net = net, .subs = subs, .count = (uint8_t)count};
-		c->link.uia = c->uia, c->link.uea = c->uea, c->link.deliver = deliver, c->link.context = c, c->link.tx = store, c->link.id = (uint8_t)(i + 1);
+		c->link.uia = c->uia, c->link.uea = c->uea, c->link.deliver = deliver, c->link.context = c, c->link.tx = store, c->link.rx = in, c->link.work = work, c->link.id = (uint8_t)(i + 1);
 		umts_link_reset(&c->link, true);
 	}
 }
@@ -556,7 +559,7 @@ static void common_in(struct umts_core *cores, unsigned n, struct umts_mac *m, u
 		c->texting = false, memset(c->side, 0, sizeof(c->side)), memset(c->pdp, 0, sizeof(c->pdp));
 		cores->serial += cores->serial == 0xffff ? 2 : 1;		/* a new name each time: a late block of the last connection is not for this one */
 		c->link.crnti = cores->serial, c->link.urnti = 1U << 20 | cores->serial;
-		c->who = r.who, c->changing = -1, c->cause = c->refused = 0, c->state = UMTS_CONNECTING;
+		c->who = r.who, c->changing = -1, c->cause = c->refused = 0, c->link.big = c->big, c->state = UMTS_CONNECTING;
 	}
 	c->heard = now, c->repeats = setup_times;
 	setup(cores, c, now);
@@ -599,7 +602,7 @@ static void tick(struct umts_core *cores, struct umts_core *c, uint32_t now)
 		/* our last word of a call (a refusal, too) has reached the phone: the connection goes, and the phone is free to look elsewhere */
 		if (c->call == UMTS_CALL_OVER && !umts_link_busy(&c->link, UMTS_SRB_NAS)) { c->call = UMTS_CALL_NONE, umts_core_release(c, now); break; }
 		for (unsigned i = 0; i < 2; i++) if (c->side[i].step == UMTS_TURN) challenge(c, i);
-		if (c->link.failed) { end(c, UMTS_GONE); break; }
+		if (c->link.failed) { c->link.failed = c->link.data = false, umts_core_release(c, now); break; }
 #ifdef TOWER_HOST	/* internet through the PC (tower_host.h): its next packet for this phone; the space is free outside of umts_link_rx() */
 		const size_t most = c->link.fast || TOWER_HOST_MTU < 576 ? TOWER_HOST_MTU : 576;	/* (576: 0.15 s on the FACH) */
 		if (sub(c)->nsapi && !c->link.hold && umts_link_room(&c->link, most)) {
@@ -631,7 +634,13 @@ static void tick(struct umts_core *cores, struct umts_core *c, uint32_t now)
 
 bool umts_core_tx(struct umts_core *cores, unsigned n, uint32_t now, uint8_t block[UMTS_BLOCK])
 {
+#ifdef TOWER_HOST
+	uint32_t here = 0;
+	for (unsigned i = 0; i < cores->count; i++) here |= (uint32_t)(cores->subs[i].here[UMTS_PS] && cores->subs[i].nsapi) << i;
+	for (unsigned i = 0; i < n; i++) if (cores[i].state != UMTS_FREE && cores[i].side[UMTS_PS].step > UMTS_IDENTITY) here |= 1U << cores[i].side[UMTS_PS].who;
+	tower_strangers(cores->net, here);
+#endif
 	for (unsigned i = 0; i < n; i++) tick(cores, &cores[i], now);
-	for (unsigned i = 0; i < n; i++) if (umts_link_tx(&cores[(cores->turn + i) % n].link, now, block)) return cores->turn = (uint8_t)((cores->turn + i + 1) % n), true;
+	for (unsigned i = 0; block && i < n; i++) if (umts_link_tx(&cores[(cores->turn + i) % n].link, now, block)) return cores->turn = (uint8_t)((cores->turn + i + 1) % n), true;
 	return false;
 }

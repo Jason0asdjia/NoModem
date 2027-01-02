@@ -152,14 +152,11 @@ static void cmac_double(uint8_t b[16])
 	b[15] = (uint8_t)(b[15] << 1) ^ (carry ? 0x87 : 0);
 }
 
-int s3_lte_eia2(const uint8_t key[16], uint32_t count, uint8_t bearer, uint8_t direction,
-		const uint8_t *msg, size_t bits, uint8_t mac[4])
+/* AES-CMAC (RFC 4493) over the first `at` bytes of x and the message bits; into x. */
+static void cmac(const uint8_t key[16], uint8_t x[16], unsigned at, const uint8_t *msg, size_t bits)
 {
-	/* AES-CMAC (RFC 4493) over the 8-byte prefix and the message bits. */
-	uint8_t x[16], sub[16] = {0};
+	uint8_t sub[16] = {0};
 	const size_t bytes = (bits + 7) / 8, tail = bits % 8;
-	unsigned at = 8;
-	count_block(x, count, bearer, direction);
 	aes_open(key);
 	aes_block(sub, sub);
 	for (size_t i = 0; i < bytes; i++) {
@@ -179,18 +176,27 @@ int s3_lte_eia2(const uint8_t key[16], uint32_t count, uint8_t bearer, uint8_t d
 	for (unsigned i = 0; i < 16; i++) x[i] ^= sub[i];
 	aes_block(x, x);
 	aes_close();
-	memcpy(mac, x, 4);
 	wipe(sub, sizeof(sub));
+}
+void s3_lte_cmac(const uint8_t key[16], const uint8_t *msg, size_t size, uint8_t mac[16])
+{
+	memset(mac, 0, 16);
+	cmac(key, mac, 0, msg, 8 * size);
+}
+int s3_lte_eia2(const uint8_t key[16], uint32_t count, uint8_t bearer, uint8_t direction,
+		const uint8_t *msg, size_t bits, uint8_t mac[4])
+{
+	uint8_t x[16];
+	count_block(x, count, bearer, direction);
+	cmac(key, x, 8, msg, bits);
+	memcpy(mac, x, 4);
 	wipe(x, sizeof(x));
 	return 0;
 }
 
-int s3_lte_eea2(const uint8_t key[16], uint32_t count, uint8_t bearer, uint8_t direction,
-		const uint8_t *in, size_t bits, uint8_t *out)
+void s3_lte_ctr(const uint8_t key[16], uint8_t counter[16], const uint8_t *in, size_t bytes, uint8_t *out)
 {
-	uint8_t counter[16], stream[16];
-	size_t bytes = (bits + 7) / 8;
-	count_block(counter, count, bearer, direction);
+	uint8_t stream[16];
 	aes_open(key);
 	for (size_t at = 0; at < bytes; at += 16) {
 		aes_block(counter, stream);
@@ -199,8 +205,16 @@ int s3_lte_eea2(const uint8_t key[16], uint32_t count, uint8_t bearer, uint8_t d
 		}
 	}
 	aes_close();
-	if (bits % 8) out[bytes - 1] &= (uint8_t)(0xff00U >> (bits % 8));
 	wipe(stream, sizeof(stream));
+}
+int s3_lte_eea2(const uint8_t key[16], uint32_t count, uint8_t bearer, uint8_t direction,
+		const uint8_t *in, size_t bits, uint8_t *out)
+{
+	uint8_t counter[16];
+	const size_t bytes = (bits + 7) / 8;
+	count_block(counter, count, bearer, direction);
+	s3_lte_ctr(key, counter, in, bytes, out);
+	if (bits % 8) out[bytes - 1] &= (uint8_t)(0xff00U >> (bits % 8));
 	wipe(counter, sizeof(counter));
 	return 0;
 }

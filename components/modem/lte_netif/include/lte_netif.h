@@ -44,9 +44,14 @@ struct lte_event_connecting {
 	uint16_t fails;		/* sign-ins in a row without an address before this one */
 };
 
+#ifdef CONFIG_LTE_RADIO_DECT
+typedef esp_ip6_addr_t lte_ip_t;	/* DECT NR+ has IPv6 only */
+#else
+typedef esp_ip4_addr_t lte_ip_t;
+#endif
 struct lte_event_connected {
-	esp_ip4_addr_t ip;	/* our address */
-	esp_ip4_addr_t dns;	/* the network's DNS server (already set on the interface) */
+	lte_ip_t ip;		/* our address */
+	lte_ip_t dns;	/* the network's DNS server (already set on the interface) */
 };
 
 struct lte_event_disconnected {

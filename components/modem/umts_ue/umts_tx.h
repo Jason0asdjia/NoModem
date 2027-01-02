@@ -16,7 +16,7 @@
 enum {
 	TX_PLAYED = 15986, TX_BANK = 16000,
 	TX_LEVEL = 353,                         /* DAC steps of 511: the strength of a chip */
-	TX_BLOCK = 45,                          /* bytes of a block at most */
+	TX_BLOCK = 61,                          /* bytes of a block at most */
 	TX_TURNS = 16,                          /* the carrier's turn: one of so many angles for each 32 chips */
 };
 struct umts_burst {

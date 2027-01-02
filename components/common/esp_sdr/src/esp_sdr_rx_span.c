@@ -303,6 +303,7 @@ int esp_sdr_rx_capture_ring_at(enum esp_sdr_rate rate, enum esp_sdr_rate then, c
 }
 
 static uint32_t stream_lead;
+uint32_t esp_sdr_rx_stream_run = ESP_SDR_RX_STREAM_RUN;
 
 static IRAM_ATTR void stream_wake(void *arg)
 {
@@ -332,14 +333,15 @@ int esp_sdr_rx_stream_sleep(uint32_t lead_us)
  * are laid where it will begin and where it should leave, and when it has left they tell the run's first word and its last. */
 IRAM_ATTR __attribute__((noinline)) static int stream_locked(uint32_t ctrl, uint32_t per, uint64_t *t0, esp_sdr_rx_stream_fn_t fn, void *user)
 {
-	enum { RUN = ESP_SDR_RX_STREAM_RUN, LATE = ESP_SDR_RX_STREAM_LATE };
+	enum { LATE = ESP_SDR_RX_STREAM_LATE };
+	const uint32_t RUN = esp_sdr_rx_stream_run;
 	uint32_t saved, start, seen, n, late = 0;
 
 	(void)esp_sdr_rx_gain_refresh();
 	mark(span_bank[0], RING_WORDS - SPAN_LEAD, SPAN_LEAD);	/* the engine starts at word 0 */
 	mark(span_bank[0], RUN, LATE);
 	mark(span_bank[1], RUN - SPAN_LEAD, SPAN_LEAD + LATE);
-	mark(span_bank[1], 0, LATE);
+	mark(span_bank[1], 2U * RUN, LATE);
 	saved = DUMP_USAGE_READ();
 	REG_WRITE(DUMP_CTRL_REG, 0);
 	REG_WRITE(DUMP_CONFIG_REG, DUMP_CONFIG_IQ);
@@ -373,7 +375,7 @@ IRAM_ATTR __attribute__((noinline)) static int stream_locked(uint32_t ctrl, uint
 			if (!fn(user, bank + from, first, bank, count - first, start + (at + RUN - 128U) * per)) {
 				/* This bank again, for the run after the next. */
 				mark(span_bank[c % 2U], at + RUN - SPAN_LEAD, SPAN_LEAD + LATE);
-				mark(span_bank[c % 2U], at, LATE);
+				mark(span_bank[c % 2U], at + 2U * RUN, LATE);
 				late = end;
 				if (stream_lead) {
 					const uint32_t due = start + (at + RUN) * per - stream_lead;

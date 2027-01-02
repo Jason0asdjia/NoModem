@@ -131,18 +131,19 @@ int32_t esp_sdr_get_lo_residual_hz(void)
 
 int32_t esp_sdr_lo_residual_at_hz(uint32_t mhz)
 {
-	uint32_t pll_khz;
+	uint32_t pll_khz, word;
 	int32_t khz;
 
+	if (g_fl.on && (fl_slot(mhz) >= 0 || g_fl.n < FL_NSLOT)) return esp_sdr_pll_fine(mhz, 0, esp_sdr_corr_ppb, &word);
 	return esp_sdr_pll_plan(mhz, 0, esp_sdr_corr_ppb, &pll_khz, &khz);
 }
 
 void esp_sdr_tune(void)
 {
-	uint32_t pll_khz;
+	uint32_t pll_khz, fine;
 	int32_t khz;
-
-	lo_residual_hz = esp_sdr_pll_plan(esp_sdr_freq_mhz, esp_sdr_fofs_khz, esp_sdr_corr_ppb, &pll_khz, &khz);
+	const int32_t whole_khz_hz = esp_sdr_pll_plan(esp_sdr_freq_mhz, esp_sdr_fofs_khz, esp_sdr_corr_ppb, &pll_khz, &khz);
+	const int32_t fine_hz = esp_sdr_pll_fine(esp_sdr_freq_mhz, esp_sdr_fofs_khz, esp_sdr_corr_ppb, &fine);
 	rx_lo_plan_t plan = {pll_khz / 1000U, (int)(pll_khz % 1000U) + khz, esp_sdr_lo_divided()};
 	const uint32_t word = esp_sdr_pll_word(pll_khz + (uint32_t)khz);
 	bool channel = khz == 0 && esp_sdr_fofs_khz == 0 && is_channel(esp_sdr_freq_mhz);
@@ -150,12 +151,15 @@ void esp_sdr_tune(void)
 	regi2c_enter_critical();
 	rx_lo_select(false);
 	regi2c_exit_critical();
-	if (g_fl.on && esp_sdr_pll_fast_restore(esp_sdr_freq_mhz, word) == 0) {
+	if (g_fl.on && esp_sdr_pll_fast_restore(esp_sdr_freq_mhz, fine) == 0) {
+		lo_residual_hz = fine_hz;
 	} else {
+		lo_residual_hz = whole_khz_hz;
 		set_chanfreq(channel ? esp_sdr_freq_mhz : CAL_CHANNEL_MHZ, 0);
 		if (!channel) set_rf_freq_offset(0, plan.mhz, plan.offset_khz);
 		if (g_fl.on) {
-			esp_sdr_pll_prof_save(esp_sdr_freq_mhz, word);   /* cache for next time */
+			esp_sdr_pll_prof_save(esp_sdr_freq_mhz, word);   /* cache for next time; and from the vendor's whole kHz to the nearest word */
+			if (esp_sdr_pll_fast_restore(esp_sdr_freq_mhz, fine) == 0) lo_residual_hz = fine_hz;
 		}
 	}
 }

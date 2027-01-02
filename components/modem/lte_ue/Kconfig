@@ -4,7 +4,7 @@ menu "LTE cell and board"
         prompt "The radio behind the network interface"
         default LTE_RADIO_4G
         help
-            Which phone lte_netif runs. The app also names the radio's component in REQUIRES: nr_ue for 5G, umts_ue for 3G.
+            Which phone lte_netif runs. The app also names the radio's component in REQUIRES: nr_ue for 5G, umts_ue for 3G, dect_ue for DECT NR+.
 
         config LTE_RADIO_4G
             bool "4G"
@@ -12,6 +12,9 @@ menu "LTE cell and board"
             bool "5G (components/modem/nr_ue, work in progress)"
         config LTE_RADIO_3G
             bool "3G (components/modem/umts_ue, work in progress)"
+        config LTE_RADIO_DECT
+            bool "DECT NR+ (components/modem/dect_ue, work in progress): IPv6, no SIM"
+            select LWIP_IPV6
     endchoice
 
     config LTE_CELL_20MHZ

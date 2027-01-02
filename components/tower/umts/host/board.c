@@ -112,6 +112,7 @@ int sdr_console_printf(const char *fmt, ...)
 /* The chip */
 static void (*steer)(int32_t ppb);
 void board_xtal_watch(int32_t ppb, void (*set)(int32_t ppb)) { (void)ppb, steer = set; }
+double board_first, board_off;	/* when the first bank was sent: line time; the last stream beside its raster */
 static double wander;	/* the banks beside the true time since the first one, at most: us */
 static void end(void)
 {
@@ -167,6 +168,9 @@ uint32_t *esp_sdr_rx_ring_bank(unsigned int k) { return bank[k]; }
 uint32_t *esp_sdr_tx_loop_buf(int b, size_t *words) { return *words = 16384, bank[b]; }
 void esp_sdr_tx_cpu_own(void) { }
 
+/* What reaches this receiver beside the cable's wave (big.c). */
+__attribute__((weak)) void board_extra(double t, double step, uint32_t n, float (*xy)[2]) { (void)t, (void)step, memset(xy, 0, n * sizeof(*xy)); }
+
 /* n words from cycle t0 on, 15 cycles each: the cable through a low-pass, turned by the carriers' difference, noise, a steady part, 10 bits. */
 static void receive(uint64_t t0, uint32_t n, uint32_t *out)
 {
@@ -186,6 +190,9 @@ static void receive(uint64_t t0, uint32_t n, uint32_t *out)
 	}
 	quiet(line_time(now) + TAPS);		/* or two boards that listen up to the same moment wait for each other */
 	while (cable->until[wave] < (uint64_t)(t + step * n) + TAPS) sched_yield();
+	static float extra[ESP_SDR_RX_SPAN_MAX][2];
+	if (wave == WAVE_UP) board_extra(t, step, n, extra);
+	else memset(extra, 0, n * sizeof(*extra));
 	const float there = (double)t0 / 240e3 < fade[0] || (double)t0 / 240e3 > fade[1];
 	for (uint32_t i = 0; i < n; i++, t += step, angle += turn) {
 		const uint64_t whole = (uint64_t)t;
@@ -195,7 +202,7 @@ static void receive(uint64_t t0, uint32_t n, uint32_t *out)
 			const uint32_t w = cable->w[wave][(whole + (uint64_t)k - TAPS / 2 + 1) % RING];
 			x += h[k] * (float)((int32_t)(w << 22) >> 22), y += h[k] * (float)((int32_t)(w << 12) >> 22);
 		}
-		x *= there, y *= there, at = at * 1664525U + 1013904223U;
+		x = there * (x + (float)gain * extra[i][0]), y = there * (y + (float)gain * extra[i][1]), at = at * 1664525U + 1013904223U;
 		const float vi = x * c - y * s + gauss[at >> 18] + 2.0f, vq = x * s + y * c + gauss[at >> 4 & 16383] - 1.0f;
 		const int32_t a = vi > 511 ? 511 : vi < -512 ? -512 : (int32_t)lrintf(vi), b = vq > 511 ? 511 : vq < -512 ? -512 : (int32_t)lrintf(vq);
 		out[i] = ((uint32_t)a & 0x3ff) << 10 | ((uint32_t)b & 0x3ff);
@@ -234,21 +241,39 @@ int esp_sdr_rx_capture_span_at(enum esp_sdr_rate rate, size_t n, uint64_t at, ui
 	return esp_sdr_rx_capture_at(rate, n, &b, at, wait, &span->t0);
 }
 void esp_sdr_rx_span_copy(const struct esp_sdr_rx_span *span, size_t from, size_t n, uint32_t *out) { (void)span; memcpy(out, capture + from, n * 4); }
+uint32_t esp_sdr_rx_stream_run = ESP_SDR_RX_STREAM_RUN;
 int esp_sdr_rx_stream(enum esp_sdr_rate rate, uint64_t *t0, esp_sdr_rx_stream_fn_t fn, void *user)
 {
 	(void)rate;
 	*t0 = now;
 	for (uint32_t c = 0;; c++) {
-		const uint64_t from = *t0 + 15ULL * c * ESP_SDR_RX_STREAM_RUN;
-		until(from + 15U * ESP_SDR_RX_STREAM_RUN);
-		receive(from, ESP_SDR_RX_STREAM_RUN, bank[c % 2]);
-		if (fn(user, bank[c % 2], ESP_SDR_RX_STREAM_RUN, bank[c % 2], 0, (uint32_t)now + 120000)) return 0;
+		const uint32_t run = esp_sdr_rx_stream_run;
+		const uint64_t from = *t0 + 15ULL * c * run;
+		until(from + 15U * run);
+		receive(from, run, bank[c % 2]);
+		if (fn(user, bank[c % 2], run, bank[c % 2], 0, (uint32_t)now + 120000)) return 0;
 	}
 }
 
-int esp_sdr_tx_loop_begin_on(enum esp_sdr_rate rate, uint32_t mhz) { (void)rate; return tune(mhz); }
+void (*esp_sdr_tx_settle_work)(void);
+int esp_sdr_tx_loop_begin_on(enum esp_sdr_rate rate, uint32_t mhz) { (void)rate; if (esp_sdr_tx_settle_work && mhz > 2000) esp_sdr_tx_settle_work(); return tune(mhz); }
 void esp_sdr_tx_loop_end(void) { }
 int esp_sdr_tx_loop_end_on(uint32_t mhz) { return esp_sdr_tx_loop_begin_on(ESP_SDR_RATE_40MSPS, mhz); }
+/* LATE=n: one bank in so many is armed too late; LATE=0: one each 0.4 s, at each of the 200 places of 8 frames in turn. */
+static bool late_now(uint64_t t)
+{
+	static uint64_t first;
+	static unsigned place, next = 2500;
+	const char *const e = getenv("LATE");
+	if (!first) first = t;
+	const unsigned k = (unsigned)((t - first + 48000) / 96000);		/* (the crystal's trim moves it by less than a bank in the test's time) */
+	if (!e || k < 2500) return false;
+	if (atoi(e)) return rand() % atoi(e) == 0;
+	if (k > next + 800) place++, next = k;			/* never sent there: a silence */
+	if (k < next || k % 200 != place % 200) return false;
+	return place++, next = k + 800, true;
+}
+
 int esp_sdr_tx_fire_stream(const size_t counts[3], uint32_t target, esp_sdr_tx_slot_fn_t fn, void *user, struct esp_sdr_tx_stream_stats *st)
 {
 	const int wave = tuned < 2000 ? WAVE_UP : WAVE_DOWN;
@@ -256,14 +281,15 @@ int esp_sdr_tx_fire_stream(const size_t counts[3], uint32_t target, esp_sdr_tx_s
 	uint64_t t = now + (int32_t)(target - (uint32_t)now);
 	enum esp_sdr_tx_slot next = ESP_SDR_TX_SLOT_PLAY;
 	*st = (struct esp_sdr_tx_stream_stats){0}, esp_sdr_tx_stream_extra = 0;
+	if (late_now(t) && rand() & 1) return -ETIME;		/* the whole stream too late: nothing is sent */
 	if ((int32_t)(target - (uint32_t)now) <= 0) return -ETIME;
-	static double first;
-	if (!first) first = line_at(t);
-	wander = fmax(wander, fabs(remainder(line_at(t) - first, 8000)) / 40);	/* streams begin at 0.4 or 1 ms */
+	if (!board_first) board_first = line_at(t);
+	board_off = remainder(line_at(t) - board_first, 8000), wander = fmax(wander, fabs(board_off) / 40);	/* streams begin at 0.4 or 1 ms */
 	for (uint32_t k = 0;; k++) {
 		until(t);
 		if (next == ESP_SDR_TX_SLOT_STOP) return 0;
-		if (next == ESP_SDR_TX_SLOT_PLAY) wave_put(wave, line_time(t), bank[k % 3], (uint32_t)counts[k % 3]), st->played++;
+		if (next == ESP_SDR_TX_SLOT_PLAY && late_now(t)) st->late++;		/* silent, and said */
+		else if (next == ESP_SDR_TX_SLOT_PLAY) wave_put(wave, line_time(t), bank[k % 3], (uint32_t)counts[k % 3]), st->played++;
 		else st->skipped++;
 		const uint32_t step = (uint32_t)counts[k % 3] * 6 + ESP_SDR_SEAM_CYCLES;
 		next = fn(user, k, (uint32_t)t + step - 7200);

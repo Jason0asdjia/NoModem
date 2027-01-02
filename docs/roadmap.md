@@ -70,12 +70,12 @@ antenna and a PC are enough.
 | Calls from the phone, every time | open; once the hearing board did not find the phone on the call's channel, and the call was given up after 12 s |
 | Cell on two boards: internet | done with the same phone: 38 kB/s down for one file, 5.8 kB/s up, small web pages after 1 s |
 | Internet: websites in the phone's browser | done: readable after 3 to 17 s; the first one after the sign-in 26 to 45 s before the faster channel, open |
-| Internet: runs over 6 minutes | open |
-| Internet: a second phone at the same time | open; one phone has the data channel, and the hearing board hears no other meanwhile |
-| Internet on one board, at a usable speed | open; about 0.6 kB/s up |
+| Internet: runs over 6 minutes | on one board one run of 590 s: the channel stayed through 25 s of silence and was released after 30; after rests of 1 to 2.5 minutes the phone was back with its first answer in 3.5 to 4.2 s. Longer, and on two boards: open |
+| Internet: a second phone at the same time | open; one phone has the data channel. On two boards the hearing board hears no other meanwhile; on one board a second phone signs in, pings and has texts beside it, on a PC only |
+| Internet on one board, at a usable speed | works with one Android phone, over a cable: a dedicated channel by turns (option 4). The cell sends one frame of 10 ms and hears the phone in the next. Two runs: 126 of 126 pings (0.14 to 0.26 s on the mean once it was at work), a small page in 1.5 to 2 s, a page of about 200 kB in 15 and 18 s, 25 kB/s down and 2.4 up at most. Open: a phone with 60 connections of its own (these had 9 at most). Without option 4, or if the phone refuses the channel: 0.4 kB/s up, 1.4 kB/s down |
 | Internet: faster still | open; the phone's way up is the next limit, it needs a turbo decoder |
 | Cell on two boards without a PC between them | open; the PC carries the hearing board's lines |
-| Cell on one board: long runs | 22 minutes with our own phone, none of its 1,082 blocks lost; with an ordinary phone open |
+| Cell on one board: long runs | 22 minutes with our own phone, none of its 1,082 blocks lost; with an ordinary phone see above |
 | Two commercial phones at once | open: not tried. The cell offers one signature and one place to knock, so of two that come at once it reads one, and the other repeats |
 | Calls with encryption, or beside mobile data | open; the cell refuses them |
 | Phone: sign in, encryption, address, pings | works over a cable with our own cell on one board, which it treats as any other: online after 6 s |
@@ -107,7 +107,7 @@ antenna and a PC are enough.
 | Cell: found by a device that does not know it | done: `%NCELLMEAS` found six of six cell numbers (2, 3, 74, 126, 300, 503) within 24 s, and the modem has signed in with each of them |
 | Cell: a weak signal | open: nothing is repeated, so it does not reach the places NB-IoT is made for |
 | Cell: long sleep (PSM, eDRX), fewer and shorter turns of the radio | open |
-| Cell: several devices at once | open: a second one that signs in takes the place of the first. Up to three cards are known |
+| Cell: several devices at once | on a PC only, with made-up devices: up to eight signed in, four connected at the same time, the others wait for a place. Pings and texts reach the right one, one that vanishes does not hold up the others, one at rest is called while others are connected. With real devices: not tried, there was only one |
 | Cell: its crystal drifts with the chip's temperature | followed by the values stored over the temperature ([how to](getting-started.md)): an NB-IoT cell is found from a cold start |
 | Cell: beside a 4G carrier or in it, two antennas, uplink tones of 3.75 kHz, several tones at once | open; the cell announces that it has none of it |
 | Phone | not begun |
@@ -119,13 +119,17 @@ antenna and a PC are enough.
 | Item | Status |
 |---|---|
 | Signal and messages | done on a PC, both ways against [DECT-NR-Plus-SDR](https://github.com/maximpenner/DECT-NR-Plus-SDR), an independent program |
-| Two boards: beacon, sign-in, data both ways | done over a cable, with numbered pieces of data; no internet yet |
+| Two boards: beacon, sign-in, data both ways | done over a cable, with numbered pieces of data |
 | Lost packets repeated, all data in order | done over a cable, one board at the end of its range: 10 minutes, twice, the last time about 26,900 and 29,600 pieces, all right and in order |
 | Two boards for 10 minutes without losing the link | done, one run |
 | With another maker's device | open |
 | Listening until the moment of sending | open; the radio's turn leaves a gap of 0.04 ms at best, 0.15 ms now, which the standard does not allow |
-| IP over it (the standard knows IPv6 only) | open |
-| Encryption, packets longer than 0.4 ms from us, more than one link | open |
+| Internet (IPv6, by ETSI's profile) through a PC | done over a cable, two runs, one board at the end of its range: an address 0.9 and 2.3 s after the start (1 and 10 requests), 600 of 600 pings to a site in 10 minutes (162 ms on the mean), a name, a page, a file of 89 kB at 7.8 kB/s; one link for 14 minutes |
+| Ping towards the weak side | open: 80 to 230 ms, about 20 ms for each packet it takes; the slowest kind of signal cuts one ping into six. One in seven packets is lost there at any speed, so slower does not help as the standard assumes |
+| A computer behind the portable side (Linux) | the USB part done on a PC; not yet on boards |
+| Shorter headers for IPv6 (compression), packets between devices, multicast | open; the profile leaves them to the device |
+| Encryption (the standard's mode 1) | done on a PC against a second writing of the standard, and over a cable between two of our boards: 100 of 100 pings, a file of 89 kB at 6.4 kB/s, each side restarted once, no link without the keys |
+| More than one link | open |
 
 Reports help too: a [scan report](../.github/ISSUE_TEMPLATE/scan-report.yml) or a
 [board report](../.github/ISSUE_TEMPLATE/board-report.yml) tells which boards, antennas and bands work.

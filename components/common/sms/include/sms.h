@@ -55,7 +55,13 @@ struct nr_box {				/* the text that waits for a card's phone, as it will go out 
 	char number[21];		/* the card's phone number, set by the owner */
 	uint8_t size, cp[190];		/* 0: none, or the phone has it */
 	uint32_t took;			/* the last text from it: its id */
+	bool full;			/* its phone had no room for it: it waits until the phone says that there is room (RP-SMMA) or signs in anew, nobody is called */
+	uint8_t tries, news;		/* how often it went out; what became of it, for nr_box_news() */
 };
+enum { NR_BOX_TRIES = 5 };		/* a text that went out so often without any report is dropped */
+static inline bool nr_box_waits(const struct nr_box *b) { return b->size && !b->full; }	/* worth a page */
+bool nr_box_go(struct nr_box *b);	/* It waits, and may go out once more; the sender then counts it in tries. */
+const char *nr_box_news(struct nr_box *b);	/* What became of its text, once, for the console: "has it", "refused it ..."; else NULL */
 struct nr_post {
 	struct nr_box *boxes;		/* count of them, one a card; NULL: only texts to the console */
 	unsigned count;

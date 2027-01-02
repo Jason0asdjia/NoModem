@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The NB-IoT cell on the PC. run.sh: the vector code against C, and with numpy the receiver against phone.py; with pycrate and cryptography, too, a device
-# in Python signs in to the whole cell, without and with lost blocks, and under ASan/UBSan. run.sh <folder with srsRAN 4G's source srsRAN_4G and its build b>: also the
+# in Python signs in to the whole cell, without and with lost blocks, and under ASan/UBSan; then several at once (many_test.py). run.sh <folder with srsRAN 4G's source srsRAN_4G and its build b>: also the
 # signals, as the DAC gets them, judged by srsRAN's NB-IoT receiver. With pycrate on PYTHONPATH its ASN.1 reads the messages, too.
 set -eu
 cd "$(dirname "$0")"; o=${TMPDIR:-/tmp}/nb_host; r=../../../..; phy=$r/components/common/lte_phy; e=../../enb; mkdir -p "$o"
@@ -65,6 +65,10 @@ if python3 -c 'import numpy' 2> /dev/null; then
 			MS=300000 ASAN_OPTIONS=detect_leaks=0 LD_PRELOAD="$pre" python3 -W ignore site_test.py "$o/$1.so" "$2" "$3" > "$o/site" 2>&1 || bad=1
 			echo "$(tail -1 "$o/site") ($t)"; shift 3
 		done
+		# several devices at once; STARTS=39 LOSSES="0 0.05 0.2": more of them (some hours on one core)
+		for s in $(seq 0 "${STARTS:-0}"); do for l in ${LOSSES:-0.05}; do for n in 2 4 8; do echo "$n $l $s"; done; done; done |
+			xargs -P "$(nproc)" -L 1 sh -c 'timeout 1800 python3 -W ignore many_test.py '"$o/plain.so"' "$0" "$1" "$2" 2>&1 | tail -1' > "$o/many"
+		cat "$o/many"; [ "$(grep -c "^PASS" "$o/many")" = "$(grep -c "" "$o/many")" ] || bad=1
 	fi
 fi
 [ $# -gt 0 ] || exit $bad

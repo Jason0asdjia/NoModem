@@ -34,7 +34,7 @@ static union {
 	struct ear_work wk;
 	struct {
 		uint8_t rec[41000];         /* with the driver's third bank a ring of 20 ms */
-		union { int32_t e[1024 * EAR_SEGS + 40]; struct { struct ear_sym sym; struct ear_desk desk; }; uint8_t trace[EAR_TRACE] __attribute__((aligned(16))); struct ear_dch dch; };
+		union { int32_t e[1024 * EAR_SEGS + 40]; struct { struct ear_sym sym; struct ear_desk desk; }; uint8_t trace[EAR_TRACE] __attribute__((aligned(16))); struct { union ear_dch_work work; struct ear_dch dch; }; };
 	} live;
 } u;
 static struct ear_msg msg;
@@ -135,7 +135,7 @@ static double slot_at(long long k) { return ((double)(int64_t)(cell.t - ear.t0) 
 
 static void say(char kind, const uint8_t *data, unsigned size)
 {
-	char line[2 * DCH_UP + 8];
+	char line[2 * sizeof(msg.block) + 8];
 	(void)sdr_console_write(line, (size_t)umts_line_hex(line, kind, data, size));
 }
 
@@ -193,36 +193,21 @@ static bool find_channel(struct ear_dch *d)
 	return best > 0.6f;
 }
 
-/* What a frame of it brought. */
-static void blocks(const struct ear_dch *d)
-{
-	if (d->came[DCH_SIGNALLING] > 0) say('u', d->block[DCH_SIGNALLING], (148 + 7) / 8);
-	if (d->came[0] < 0) return;
-	if (d->rx.c != &dch_up[DCH_CALL]) {
-		if (d->came[DCH_DATA] > 0) say('d', d->block[DCH_DATA], DCH_UP);
-		return;
-	}
-	const bool speech = d->rx.tf[0] == 2;   /* else a silence descriptor, class A alone */
-	uint8_t frame[32] = {(uint8_t)((speech ? 7 : 8) << 3 | (d->came[0] ? 4 : 0))};
-	unsigned at = 8;
-	for (int i = 0; i < (speech ? 3 : 1); i++)
-		for (int b = 0; b < d->rx.c->t[i].bits[d->rx.tf[i]]; b++, at++) frame[at >> 3] |= (uint8_t)((d->block[i][b >> 3] >> (7 - (b & 7)) & 1) << (7 - (at & 7)));
-	say('h', frame, speech ? 32 : 6);
-}
-
 static void call(const struct dch_cfg *up)
 {
 	struct ear_dch *const d = &u.live.dch;
 	const int64_t began = sdr_uptime_ms();
 	float snr = 0;
-	ear_dch_init(d, up);
+	ear_dch_init(d, up), d->w = &u.live.work;
+	ear_dch_values(d->w);
 	while (ear.on && sdr_uptime_ms() - began < 5000) {
 		if (!find_channel(d)) { vTaskDelay(1); continue; }
 		while (d->bad < 16) {
 			if (!come(d->at + 2562.0 * d->step + 4.0)) { P("ear: the channel: too slow, or the stream ended\n"); return; }
 			if (!ear_dch_slot(code, rec, d)) continue;
+			ear_dch_soft(d), ear_dch_end(d), ear_dch_values(d->w);
 			if (d->frames < 3 && d->bad) break;             /* it was noise */
-			blocks(d), snr += d->snr_db / 50.0f;
+			ear_dch_say(d, say), snr += d->snr_db / 50.0f;
 			if (d->frames % 50 != 49) continue;
 			char line[16];
 			(void)sdr_console_write(line, (size_t)umts_line_end(line, sprintf(line, "v %d", (int)lroundf(snr)))), snr = 0;

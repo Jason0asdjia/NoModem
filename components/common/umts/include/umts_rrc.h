@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "turns.h"
 
 /* A message's number: its channel's, and its place in the channel's CHOICE. */
 enum { UMTS_UL_CCCH = 0, UMTS_DL_CCCH = 32, UMTS_UL_DCCH = 64, UMTS_DL_DCCH = 96 };
@@ -29,14 +30,14 @@ enum { UMTS_SRB_CMD = 2, UMTS_SRB_NAS = 3, UMTS_SRB_LOW = 4 /* text messages: "S
 enum { UMTS_PSC = 173, UMTS_UL_CODE = 16 * UMTS_PSC };
 
 /* What the bearers of UMTS_SETUP and UMTS_BEARER_SETUP say, and both ends do. */
-enum { UMTS_WINDOW = 32, UMTS_POLL_MS = 300, UMTS_STATUS_MS = 200, UMTS_TRIES = 40, UMTS_FAST_WINDOW = 256, UMTS_FAST_POLL_MS = 120 /* the cell's */, UMTS_FAST_STATUS_MS = 50 /* bearer 5 on a dedicated channel, down; both ways */ };
+enum { UMTS_WINDOW = 32, UMTS_POLL_MS = 300, UMTS_STATUS_MS = 200, UMTS_TRIES = 40, UMTS_FAST_WINDOW = 256, UMTS_FAST_POLL_MS = 120 /* the cell's */, UMTS_FAST_STATUS_MS = UMTS_TURNS ? 100 : 50 /* bearer 5 on a dedicated channel, down; both ways; an answer takes 0.1 s on one board: asked sooner, all would be sent twice */ };
 
 struct umts_identity { uint8_t bits, raw[12]; };	/* "initial UE identity" as it is in the message: the answer names the same bits */
 struct umts_rrc {
 	uint8_t kind, transaction;
 	bool speech;			/* bearer setup: the three bearers of a call (dch.h), to the dedicated channel */
 	bool fast;			/* bearer setup: the packets' bearer on a dedicated channel */
-	bool big;			/* bearer setup: the second block size of SIB5 on the RACH, 360 bits */
+	uint8_t big;			/* bearer setup: which block size of SIB5 on the RACH: 0, 1, 2: 168, 360, 488 bits */
 	bool deaf;			/* read, bearer setup: one with which a commercial phone drops all packets down: see bearer_setup() */
 	uint8_t cause;			/* establishment, cell update, release, reject, failure */
 	uint8_t domain, state, wait_s, rab;	/* rab: the data bearer's NSAPI */

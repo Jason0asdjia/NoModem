@@ -194,6 +194,9 @@ int tower_conn_dl(struct tower_conn *c, uint32_t frame, uint8_t *mac)
 	const bool due = (int32_t)(frame - c->dl_frame) >= (nb ? TOWER_CONN_NB_POLL : data ? TOWER_CONN_POLL_DATA : TOWER_CONN_POLL);
 	int n = 0, rlc = 0;			/* The MAC PDU's size, or an RLC PDU in amd for it */
 	if (!tower_conn_live(c)) return 0;
+#ifdef TOWER_HOST
+	tower_kept_strangers(c->net, c->count);
+#endif
 	if (c->phase == conn_link) {
 		const bool up = c->link->state == TOWER_ATTACH_ACTIVE;
 		const bool late = (int32_t)(frame - c->heard) >= TOWER_CONN_PROBE;
@@ -202,7 +205,7 @@ int tower_conn_dl(struct tower_conn *c, uint32_t frame, uint8_t *mac)
 			c->moved = frame;
 		c->oldest = oldest;
 		/* An attach that does not go on, a UE that is silent for long or does not answer: the release. */
-		if ((int32_t)(frame - c->ul_frame) >= (!up ? TOWER_CONN_PROBE : tower_text_waits(c->net, c->link->who) ? TOWER_CONN_YIELD : nb ? TOWER_CONN_NB_IDLE : TOWER_CONN_IDLE) ||
+		if ((int32_t)(frame - c->ul_frame) >= (!up ? TOWER_CONN_PROBE : nb && !c->net->crowded ? TOWER_CONN_NB_IDLE : nb ? TOWER_CONN_YIELD : tower_text_waits(c->net, c->link->who) ? TOWER_CONN_YIELD : TOWER_CONN_IDLE) ||
 		    (int32_t)(frame - c->moved) >= TOWER_CONN_STUCK ||
 		    (late && due && c->probes == TOWER_CONN_POLLS)) tower_attach_release(c->link);
 		n = tower_attach_dl(c->link, mac, up ? big : tbs);

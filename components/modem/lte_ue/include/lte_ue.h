@@ -152,8 +152,14 @@ enum {
 #endif
 };
 
+/* DECT NR+ has IPv6 only: addresses of 16 bytes, not 4, and IPv6 packets. */
+#ifdef CONFIG_LTE_RADIO_DECT
+enum { LTE_UE_IP_BYTES = 16 };
+#else
+enum { LTE_UE_IP_BYTES = 4 };
+#endif
 struct lte_ue_hold {
-	void (*up)(void *arg, const uint8_t ip[4], const uint8_t dns[4]);
+	void (*up)(void *arg, const uint8_t ip[LTE_UE_IP_BYTES], const uint8_t dns[LTE_UE_IP_BYTES]);
 	size_t (*next_ul)(void *arg, uint8_t *buf, size_t capacity);
 	void (*dl)(void *arg, const uint8_t *ip, size_t size);
 	bool (*keep)(void *arg);

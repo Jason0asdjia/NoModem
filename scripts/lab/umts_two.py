@@ -63,7 +63,6 @@ def from_cell(line):
     global call
     if line in (b'S', b'D'):
         with contextlib.suppress(OSError, TypeError): ear.write(line)
-    if line.startswith(b'data: phone') and line.endswith(b' up'): net.uplink = int(line.split()[-2])   # its data channel: bytes a second
     if not line.startswith(b'call ') or len(line.split()) < 3 or not line.split()[1].isdigit(): return
     up = line.split()[2] == b'4'
     if up and not call: call = Call()

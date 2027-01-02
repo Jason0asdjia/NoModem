@@ -39,7 +39,7 @@ struct umts_core {
 	umts_uia uia;
 	umts_uea uea;			/* NULL: the cell orders no cipher */
 	void (*random)(void *to, size_t size);
-	bool big;			/* data in blocks of 360 bits: only if SIB5 announces them as the second size, and the ear can read them */
+	uint8_t big;			/* data in blocks of 1: 360 bits, 2: 488; a phone that refuses them gets the next smaller ones. SIB5 announces them all */
 	bool fast;			/* set by the owner at any time: a packet bearer that is set up now gets a dedicated channel.
 					 * link.fast: it has it. Its blocks: umts_link_data(), umts_core_data() */
 	bool on_dch;			/* to read: this one is on a dedicated channel. Its other bearers' blocks are then those of umts_dch.h: the owner turns

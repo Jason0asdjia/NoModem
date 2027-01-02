@@ -5,7 +5,8 @@ from the text of 3GPP TS 25.211 to 25.213 alone, no code or table of the cell: r
 first interleaver, rate matching, CRC. The turbo code is judged by coding what was read again: every parity bit must be there."""
 import array, math, sys
 
-PSC, SF, FIRST, DATA, BLOCKS = 173, 8, 120, 608, 9
+ONE = sys.argv[2:] == ['1']                                                  # a cell on one board: 8 blocks of 480 bits, else 9 of 672 (with their CRC)
+PSC, SF, FIRST, DATA, BLOCKS, BITS = 173, 8, 120, 608, 8 if ONE else 9, 480 if ONE else 672
 SLOT = 5120 // SF                                                           # bits, of them behind the data: 8 power command, 8 TFCI, 16 pilot
 COL30 = [0, 20, 10, 5, 15, 25, 3, 13, 23, 8, 18, 28, 1, 11, 21, 6, 16, 26, 4, 14, 24, 19, 9, 29, 12, 2, 7, 22, 27, 17]
 PILOT = ('11 00 01 00 10 11 11 10 01 11 01 10 10 00 00', '10 10 01 00 01 10 00 00 10 11 01 11 00 11 11',
@@ -79,6 +80,11 @@ def conv3(bits):
 def punctured(x, most, less, e=1, a=2):
     """4.2.7.5: x without the bits that are left out; with 4.2.7.2.1.3's parameters, or others."""
     out = []
+    if less < 0:                                                            # the other way: some bits twice, or more
+        for v in x:
+            out, e = [*out, v], e + a * less
+            while e <= 0: out, e = [*out, v], e + a * most
+        return out
     for b in x:
         e -= a * less
         out.append(None if e <= 0 else b)
@@ -121,8 +127,9 @@ def chip(n):
     return complex(i, q) * complex(1, 1)                                    # the cell turns all by -45 degrees
 
 
-most = 3 * BLOCKS * 672 + (24 if BLOCKS > 7 else 12)
-total = most + 516 // 4 * 2                                                 # the signalling's rate matching attribute is twice the packets'
+most = 3 * BLOCKS * BITS + (24 if BLOCKS * BITS > 5114 else 12)
+EACH = 1 if ONE else 4                                                       # frames of the signalling's interval
+total = most + 516 // EACH * 2                                                 # the signalling's rate matching attribute is twice the packets'
 share = most * 15 * DATA // total
 least, first_half = 9.0, []
 for f in range(1, len(sent) - 2):
@@ -152,14 +159,15 @@ for f in range(1, len(sent) - 2):
     for k, a in enumerate(data): frame[30 * (k % high) + COL30[k // high]] = a
     if n:
         blocks = [bits_of(b) for b in sent[f][4:4 + n]]
-        coded = turbo_punctured(turbo([b for block in blocks for b in block + crc(block)]), most, most - share)
+        coded = turbo([b for block in blocks for b in block + crc(block)])
+        coded = turbo_punctured(coded, most, most - share) if most > share else punctured(coded, most, most - share)
         on += [a * (1 - 2 * b) / level for a, b in zip(frame, coded) if a is not None]
-    if f % 4 == 0: interval = []
+    if f % EACH == 0: interval = []
     if f >= 4: interval.append(frame[share:])
-    if f % 4 == 3 and f > 4 and signals:
+    if f % EACH == EACH - 1 and f > 4 and signals:
         block, each = bits_of(held, 148), len(interval[0])
-        coded = [b for b in punctured(conv3(block + crc(block)), 516, 516 - 4 * each) if b is not None]
-        on += [a * (1 - 2 * b) / level for k, b in enumerate(coded) if (a := interval[(0, 2, 1, 3)[k % 4]][k // 4]) is not None]
+        coded = [b for b in punctured(conv3(block + crc(block)), 516, 516 - EACH * each) if b is not None]
+        on += [a * (1 - 2 * b) / level for k, b in enumerate(coded) if (a := interval[(0, 2, 1, 3)[k % EACH]][k // EACH]) is not None]
     least = min([least] + on)
     if min(on) < 0.4: sys.exit(f'frame {f}, format {tfci}: {sum(a < 0.4 for a in on)} of {len(on)} bits are not as the standard has them')
 print(f'  spreading factor {SF}: {len(sent) - 3} frames, up to {BLOCKS} blocks and signalling: every bit outside of the synchronisation channel as the standard has it (the weakest at {least:.2f} of the mean)')

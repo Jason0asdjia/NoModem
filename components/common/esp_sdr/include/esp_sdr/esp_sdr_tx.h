@@ -35,6 +35,7 @@ static inline __attribute__((always_inline)) uint32_t esp_sdr_tx_word(int16_t i,
 
 /* Open a TX session and select the carrier with a single PLL retune. 0, -EINVAL (rate), -EAGAIN (no init). */
 int esp_sdr_tx_loop_begin_on(enum esp_sdr_rate rate, uint32_t mhz);
+extern void (*esp_sdr_tx_settle_work)(void);	/* not NULL: called while the tuned radio settles (0.3 ms with fast-lock); if it takes longer, so does the turn */
 /* End the transmit session and restore RX directly on the given frequency. */
 int esp_sdr_tx_loop_end_on(uint32_t mhz);
 

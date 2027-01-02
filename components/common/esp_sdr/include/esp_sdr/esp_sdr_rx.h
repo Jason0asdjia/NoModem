@@ -107,6 +107,7 @@ int esp_sdr_rx_capture_ring_at(enum esp_sdr_rate rate, enum esp_sdr_rate then, c
  * ESP_SDR_RX_STREAM_LATE samples late (-EIO: samples were lost). true from @p fn: enough (0). @p t0: the cycle count just before the
  * engine started. 0, -EINVAL, -EAGAIN, -EIO, -ETIMEDOUT (the engine stands still). */
 #define ESP_SDR_RX_STREAM_RUN 8192U
+extern uint32_t esp_sdr_rx_stream_run;	/* a run's samples, 64 to 16,000: this many when it is not changed */
 #define ESP_SDR_RX_STREAM_LATE 256U
 typedef bool (*esp_sdr_rx_stream_fn_t)(void *user, const uint32_t *words, uint32_t count, const uint32_t *more, uint32_t more_count, uint32_t until);
 int esp_sdr_rx_stream(enum esp_sdr_rate rate, uint64_t *t0, esp_sdr_rx_stream_fn_t fn, void *user);

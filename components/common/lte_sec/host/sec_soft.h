@@ -4,7 +4,7 @@ void *aes_encrypt_init(const uint8_t *key, size_t size);
 void aes_encrypt(void *aes, const uint8_t *in, uint8_t *out);
 void aes_encrypt_deinit(void *aes);
 
-static void *aes;
+static _Thread_local void *aes;	/* a test may be both sides at once */
 static void aes_open(const uint8_t key[16]) { aes = aes_encrypt_init(key, 16); }
 static void aes_block(const uint8_t in[16], uint8_t out[16]) { aes_encrypt(aes, in, out); }
 static void aes_close(void) { aes_encrypt_deinit(aes); }

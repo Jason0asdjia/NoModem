@@ -22,6 +22,6 @@ change('components/tower/umts/wcdma_sysinfo.c', ('put(0, 1); put(0, 3);         
        ('put(1, 1); put(1, 1);   /* no pilot symbols', 'put(1, 1); put(1, 1); put(75, 8);   /* no pilot symbols'))
 change('components/tower/umts/wcdma_dl.c',      # the signal: the codes' signs, and the S-CCPCH out of the frame before
        ('c2 = x2 ^ (on2 & -(W >> 1 & 1U)), c3 = x3 ^ (on3 & -((W >> 1 ^ W >> 2) & 1U))', 'c2 = x2 ^ (on2 & -((W >> 2 ^ W) & 1U)), c3 = x3 ^ (on3 & -(W & 1U))'),
-       ('data = fr->on ? fr->sccpch : NULL;', '{ const struct wcdma_frame *const of = W < 600 ? &c->ring[(f + WCDMA_RING - 1U) % WCDMA_RING] : fr; data = of->on && (W >= 600 || of->frame == f - 1U) ? of->sccpch : NULL; }'),
+       ('data = fr->on && fr->frame == f ? fr->sccpch : NULL;', '{ const struct wcdma_frame *const of = W < 600 ? &c->ring[(f + WCDMA_RING - 1U) % WCDMA_RING] : fr; data = of->on && (W >= 600 || of->frame == f - 1U) ? of->sccpch : NULL; }'),
        ('b = (unsigned)data[W >> 3] >> (W & 6U);', 'at = W < 600 ? W + 600 : W - 600, b = (unsigned)data[at >> 3] >> (at & 6U);'),
        ('t = (d & (m0 ^ m1)) ^ -(W & 1U);\n			i4', 't = (d & (m0 ^ m1)) ^ 0xffff0000U;\n			i4'))

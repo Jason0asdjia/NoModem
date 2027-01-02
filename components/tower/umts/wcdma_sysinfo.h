@@ -13,7 +13,8 @@ struct wcdma_sysinfo_cell {
 	uint32_t cell_id;       /* 28 bits */
 	uint16_t psc;           /* primary scrambling code 0..511: the cell's own entry in block type 11 */
 	uint8_t barred;         /* 1: cell barred, every access class too. 0: open, but for class 10 (emergency calls) */
-	uint8_t big;            /* a second block size, 360 bits, on RACH and FACH: only with an ear that can read it */
+	uint8_t big;            /* 1: a second block size, 360 bits, on RACH and FACH, 2: a third, 488 */
+	int8_t pilot_dbm;       /* the pilot's power as the phone is told; less what it hears of it is the way, by which it sets its first power */
 	uint8_t turn;           /* how often the cell was started: with it the value tags of the master block and of type 1 change */
 };
 

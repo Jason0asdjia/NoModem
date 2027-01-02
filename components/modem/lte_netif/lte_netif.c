@@ -70,7 +70,7 @@ static struct {
 	esp_netif_t *netif;
 	QueueHandle_t queue;
 	volatile bool up, want_up, stop;
-	uint8_t ip[4], dns[4];
+	uint8_t ip[LTE_UE_IP_BYTES], dns[LTE_UE_IP_BYTES];
 	struct lte_netif_stats stats;
 	struct seen seen[dup_keep];	/* the tcpip thread only */
 	uint8_t seen_next;
@@ -139,14 +139,14 @@ static bool duplicate(const uint8_t *ip, size_t len, uint32_t *hash)
 /* Our SYN's MSS (MTU - 40 = 40 B) raised to dl_mss: the MTU limits only our uplink, so the peer sends a few
  * large segments instead of 48-byte ones. TCP checksum updated in place (RFC 1624). */
 #ifdef CONFIG_LTE_RADIO_3G
-enum { dl_mss = CONFIG_LTE_NETIF_MTU - 40 };	/* it puts packets of up to 1,280 bytes together, slowly */
+enum { dl_mss = CONFIG_LTE_NETIF_MTU - 40 };	/* it takes packets of up to 768 bytes (umts_link.h: UMTS_SDU), slowly; longer ones are dropped */
 #else
 enum { dl_mss = 1400 };
 #endif
 static void syn_mss(uint8_t *ip, size_t len)
 {
 	const size_t ihl = (size_t)(ip[0] & 15U) * 4U;
-	if (ip[9] != 6 || len < ihl + 20) return;
+	if (ip[0] >> 4 != 4 || ip[9] != 6 || len < ihl + 20) return;
 	uint8_t *tcp = ip + ihl;
 	const size_t doff = (size_t)(tcp[12] >> 4) * 4U;
 	if (!(tcp[13] & 0x02) || doff < 20 || len < ihl + doff) return;
@@ -215,6 +215,15 @@ static err_t lte_output(struct netif *netif, struct pbuf *p, const ip4_addr_t *n
 	return ret == ESP_OK ? ERR_OK : ERR_MEM;
 }
 
+#ifdef CONFIG_LTE_RADIO_DECT
+/* Only what goes to the backend: the IPv6 profile has no neighbour or router messages, and we have no link-local or multicast traffic. */
+static err_t lte_output6(struct netif *netif, struct pbuf *p, const ip6_addr_t *next_hop)
+{
+	const uint8_t *const to = (const uint8_t *)p->payload + 24;
+	return p->len < 40 || to[0] == 0xff || (to[0] == 0xfe && to[1] >> 6 == 2) ? ERR_OK : lte_output(netif, p, (const ip4_addr_t *)(const void *)next_hop);
+}
+#endif
+
 static err_t lte_netif_init(struct netif *netif)
 {
 	netif->name[0] = 'l';
@@ -222,7 +231,11 @@ static err_t lte_netif_init(struct netif *netif)
 	netif->hwaddr_len = 0;
 	netif->mtu = LTE_UE_HOLD_MTU;
 	netif->flags = 0;	/* no ARP, no broadcast: raw IP */
+#ifdef CONFIG_LTE_RADIO_DECT
+	netif->output_ip6 = lte_output6, netif->mtu6 = LTE_UE_HOLD_MTU;
+#else
 	netif->output = lte_output;
+#endif
 	return ERR_OK;
 }
 
@@ -268,7 +281,7 @@ static esp_err_t lte_transmit(void *handle, void *buffer, size_t len)
 		return ESP_ERR_NO_MEM;
 	}
 	lte.queued++;
-	if (len >= 20) remember(buffer, hash);
+	if (hash) remember(buffer, hash);
 	return ESP_OK;
 }
 
@@ -287,6 +300,26 @@ static void link_up(void *arg)
 {
 	(void)arg;
 	if (!lte.want_up) return;	/* the link ended before lwIP got here */
+#ifdef CONFIG_LTE_RADIO_DECT
+	struct lte_event_connected evt = {0};
+	esp_netif_dns_info_t dns = {.ip.type = ESP_IPADDR_TYPE_V6};
+	struct netif *const n = esp_netif_get_netif_impl(lte.netif);
+	memcpy(evt.ip.addr, lte.ip, 16), memcpy(evt.dns.addr, lte.dns, 16), dns.ip.u_addr.ip6 = evt.dns;
+	(void)esp_netif_set_dns_info(lte.netif, ESP_NETIF_DNS_MAIN, &dns);
+	esp_netif_action_connected(lte.netif, NULL, 0, NULL);
+	(void)esp_netif_set_default_netif(lte.netif);
+	n->rs_count = 0;	/* no router is asked for */
+	/* Nobody else has these numbers: no search for a double. The link-local address has the same end (5.4.2 of the profile). */
+	for (int k = 1; k >= 0; k--) {
+		ip6_addr_t a = {0};
+		memcpy(a.addr, lte.ip, 16);
+		if (!k) a.addr[0] = PP_HTONL(0xfe800000), a.addr[1] = 0;
+		netif_ip6_addr_set(n, (s8_t)k, &a), netif_ip6_addr_set_state(n, (s8_t)k, IP6_ADDR_PREFERRED);
+	}
+	lte.up = true;
+	post(LTE_EVENT_CONNECTED, &evt, sizeof(evt));
+	(void)esp_event_post(IP_EVENT, IP_EVENT_PPP_GOT_IP, &(ip_event_got_ip_t){.esp_netif = lte.netif}, sizeof(ip_event_got_ip_t), 0);
+#else
 	esp_netif_ip_info_t info = {0};
 	memcpy(&info.ip.addr, lte.ip, 4);
 	info.gw = info.ip;
@@ -302,13 +335,14 @@ static void link_up(void *arg)
 	const struct lte_event_connected evt = {.ip = info.ip, .dns = dns.ip.u_addr.ip4};
 	post(LTE_EVENT_CONNECTED, &evt, sizeof(evt));
 	(void)esp_netif_set_ip_info(lte.netif, &info);	/* up now: this one posts the event */
+#endif
 }
 
-static void hold_up(void *arg, const uint8_t ip[4], const uint8_t dns[4])
+static void hold_up(void *arg, const uint8_t ip[LTE_UE_IP_BYTES], const uint8_t dns[LTE_UE_IP_BYTES])
 {
 	(void)arg;
-	memcpy(lte.ip, ip, 4);
-	memcpy(lte.dns, dns, 4);
+	memcpy(lte.ip, ip, sizeof(lte.ip));
+	memcpy(lte.dns, dns, sizeof(lte.dns));
 	lte.stats.bearers++;
 	lte.want_up = true;
 	queue_flush();	/* nothing from an older link */

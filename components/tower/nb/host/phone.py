@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # An NB-IoT device's uplink, written from TS 36.211 10.1 and 36.212 6.3 alone (numpy, continuous time): the test signal for nb_ul.c.
+import functools
 import numpy as np
+pool, still = [], {}
 
+@functools.lru_cache(4096)
 def gold(init, n):
     x1, x2 = [1] + [0] * 30, [init >> i & 1 for i in range(31)]
     for i in range(1600 + n):
@@ -67,13 +70,17 @@ def nprach(tone):
     for i in (1, 2, 3): k.append(k[-1] + ((1 if k[-1] % 2 == 0 else -1) if i != 2 else (6 if k[-1] < 6 else -6)))
     return [(i * (2048 + 5 * 8192) * Ts, 2048 * Ts, 1., (n - 24 + .5) * 3750, (2048 + 5 * 8192) * Ts) for i, n in enumerate(k)]
 
-def air(symbols, length, at, late, hz, db, noise, rng, rate=16e6, dc=3 + 2j):
-    """Radio words: the symbols from `at` us on, `late` us later, hz off; size and noise (a tone's, in 15 kHz) in LSB."""
-    n = int(length * rate); x = np.zeros(n, complex); t = np.arange(n) / rate
-    for s, cp, a, f, long in symbols:
-        t0 = (at + late) * 1e-6 + s; i = slice(max(0, int(np.ceil(t0 * rate))), max(0, int(np.ceil((t0 + long) * rate))))
-        x[i] += a * np.exp(2j * np.pi * f * (t[i] - t0 - cp))
-    s = noise * (rate / 15e3) ** .5 / 2**.5
-    x = db * x * np.exp(2j * np.pi * hz * t) + dc + s * (rng.standard_normal(n) + 1j * rng.standard_normal(n))
-    r = lambda v: np.clip(np.round(v), -512, 511).astype(int) & 0x3ff
+def air(symbols, length, at, late, hz, db, noise, rng, rate=16e6, dc=3 + 2j, others=()):
+    """Radio words: the symbols from `at` us on, `late` us later, hz off; size and noise (a tone's, in 15 kHz) in LSB. others: (symbols, late, hz) of more devices."""
+    n = int(length * rate); r = lambda v: np.clip(np.round(v), -512, 511).astype(int) & 0x3ff
+    if not len(pool): pool.append(rng.standard_normal(1 << 23, np.float32).view(np.complex64))
+    if not symbols and not others:      # nobody: a piece of noise made once
+        if noise not in still: x = dc + noise * (rate / 15e3) ** .5 / 2**.5 * pool[0]; still[noise] = (r(x.real) << 10 | r(x.imag)).astype(np.uint32)
+        k = int(rng.integers(len(pool[0]) - n)); return still[noise][k:k + n]
+    x = np.zeros(n, complex); t = np.arange(n) / rate
+    for symbols, late, hz in ((symbols, late, hz), *others):
+        for s, cp, a, f, long in symbols:
+            t0 = (at + late) * 1e-6 + s; i = slice(max(0, int(np.ceil(t0 * rate))), max(0, int(np.ceil((t0 + long) * rate))))
+            x[i] += db * a * np.exp(2j * np.pi * (f * (t[i] - t0 - cp) + hz * t[i]))
+    k = int(rng.integers(len(pool[0]) - n)); x += dc + noise * (rate / 15e3) ** .5 / 2**.5 * pool[0][k:k + n]     # noise: a piece of a long one
     return (r(x.real) << 10 | r(x.imag)).astype(np.uint32)

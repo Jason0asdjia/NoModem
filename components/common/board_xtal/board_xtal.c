@@ -113,7 +113,7 @@ static float crystal_c(void) { return isnan(crystal) ? chip_c() : crystal; }
 
 static void quarter(void *arg)	/* of a second */
 {
-	enum { behind = 4 * 15, least = 25, most = 50 };	/* ppb: a synthesizer's step, 0.2 ppm, is then never two at once */
+	enum { behind = 4 * 15, least = 25, most = 50 };	/* ppb: a synthesizer's step, 0.2 ppm, is then never two at once (with fast-lock: esp_sdr_pll_fine()) */
 	const float t = chip_c();
 	(void)arg;
 	if (isnan(t)) return;

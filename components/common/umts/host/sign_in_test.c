@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Phones (umts_ue.c) on one cell (umts_core.c) over a made-up link: a FACH block every 10 ms, a RACH block of a phone every 60 ms (20 ms on the air, the
  * rest for preamble and answer), some of them lost. What must work, and what must not. Blocks of some runs go to run_<name>.txt for tshark.
- * Cards: 001-01 and 999-70 with made-up numbers; keys: TS 35.208 test set 1, one byte changed a card. All is done twice: without a cipher (as a first commercial phone will have it) and with UEA1. */
+ * Cards: 001-01 and 999-70 with made-up numbers; keys: TS 35.208 test set 3, one byte changed a card. All is done twice: without a cipher (as a first commercial phone will have it) and with UEA1. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +26,8 @@ static bool deaf[cards];
 static unsigned pings, answers, loss, commands, changes_failed, up_blocks, down_blocks;
 static uint32_t now;
 static FILE *trace;
-static bool ciphered, big;			/* big: data in blocks of 360 bits */
+static bool ciphered;
+static uint8_t big;			/* 1, 2: data in blocks of 360, 488 bits */
 
 /* Between the link and umts_sec.c: which keys were used, and how often. */
 static uint8_t used[64][16];
@@ -61,7 +62,7 @@ static void begin(unsigned percent, const char *name)
 	net = (struct tower_net){.plmn = {0, 0xf1, 0x10}, .ue_ip = {10, 45, 0, 2}, .ip = {10, 45, 0, 1}, .tac = {0, 1}, .tmsi = {0xc0, 0, 0, 1}, .t3412 = 0xe0, .apn = "\3lab", .host = "\5tower\3lab", .post = {boxes, cards, "15550100", text_at_cell, NULL}};
 	loss = percent, now = 1000, pings = answers = commands = changes_failed = up_blocks = down_blocks = keys = calls = f8_calls = 0;
 	for (unsigned i = 0; i < cards; i++) {
-		hex("465b5ce8b199b49faa5f0a2ee238a6bc", subs[i].card.key), hex("cd63cb71954a9f4e48a5994e37a02baf", subs[i].card.opc);
+		hex("fec86ba6eb707ed08905757b1bb44b8f", subs[i].card.key), hex("1006020f0a478bf6b699f15c062e42b3", subs[i].card.opc);
 		subs[i].card.key[0] ^= (uint8_t)i, subs[i].card.amf[0] = 0x80, subs[i].card.sqn = 32;
 		sprintf(subs[i].card.imsi, "00101000000000%u", i + 1);
 		memcpy(sim[i].key, subs[i].card.key, 16), memcpy(sim[i].opc, subs[i].card.opc, 16), strcpy(sim[i].imsi, subs[i].card.imsi);
@@ -193,11 +194,16 @@ static void messages(void)
 	check(parts == 3 && right == 3 && umts_ue_send_text(&phones[0], "+15550100", longer, 3, now) == -ENOENT, "a long one from it, in three parts");
 	no_room = true, came[0][0] = 0;
 	check(!umts_core_text(cells, "99910001", "Later") && !run(8000, text_taken) && box.full && !came[0][0] && boxes[0].size, "no room for a text: the cell keeps it");
+	subs[0].pages = 0;
+	check(!paging(60000, text_taken) && !subs[0].pages && boxes[0].size, "... and does not call for it");
 	no_room = box.full = false;
 	check(!umts_ue_send_text(&phones[0], NULL, NULL, 0, now) && run(20000, text_sent) && phones[0].text_state == NR_TEXT_REPORT && (run(20000, text_taken) || paging(120000, text_taken)) && !strcmp(came[0], "15550100 Later"), "\"room again\": taken, and the text comes once more");
 	run(60000, all_free);
 	if (trace) fclose(trace);		/* tshark takes all blocks for one phone's */
 	trace = NULL;
+	no_room = true;
+	check(!umts_core_text(cells, "99910001", "After all") && !paging(20000, text_taken) && box.full && boxes[0].size && (no_room = box.full = false, umts_ue_leave(&phones[0]), run(20000, NULL), umts_ue_init(&phones[0], &sim[0], &sequence[0]), umts_ue_cell(&phones[0], 1, 1, 2, 1),
+	      umts_ue_start(&phones[0], UMTS_WANT_CS | UMTS_WANT_PS, now), run(40000, text_taken) || paging(60000, text_taken)) && !strcmp(came[0], "15550100 After all"), "no room, then switched off and on: the text comes once more");
 	umts_ue_start(&phones[1], UMTS_WANT_CS, now), run(20000, NULL);
 	run(60000, all_free);
 	came[0][0] = 0;
@@ -714,10 +720,9 @@ int main(void)
 		noise();
 	}
 	ciphers();
-	big = true;
-	for (int k = 0; k < 2; k++) {
-		ciphered = k;
-		printf("%s\n", k ? "  -- 360 bits, UEA1" : "  -- data in blocks of 360 bits");
+	for (int k = 0; k < 4; k++) {
+		ciphered = k & 1, big = (uint8_t)(1 + k / 2);
+		printf("  -- data in blocks of %u bits%s\n", 8 * umts_size(big), ciphered ? ", UEA1" : "");
 		good(), long_ones(), trouble(), noise();
 	}
 	if (trace) fclose(trace);

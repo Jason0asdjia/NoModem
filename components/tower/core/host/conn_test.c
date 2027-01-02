@@ -572,6 +572,14 @@ static void returning(void)
 	}
 	printf("    lost link: at most %u preambles, attached again %u frames after the loss at the latest\n", most, frames);
 	check(bad == 0 && most <= 5, "a UE that lost the link is heard while the old connection is still held");
+	/* The S3 phone's tries: ten sign-ins as a board made them, and six knocks. */
+	static const uint8_t gaps[2][10] = {{30, 30, 30, 30, 36, 30, 36, 30, 30}, {16, 16, 16, 16, 16}};
+	for (unsigned i = 0; i < 2U * 80U; i++) {
+		uint32_t at = conn.heard + TOWER_CONN_QUIET + i / 2U, n = 0;
+		while (!tower_conn_preamble(&conn, at) && gaps[i % 2U][n]) at += gaps[i % 2U][n++];
+		bad += !tower_conn_live(&conn) || !tower_conn_preamble(&conn, at);
+	}
+	check(bad == 0, "the S3 phone's tries, 16 or 30 frames apart, are heard");
 	start(&net_eea2, &sub, -1);
 	run(1000, attached);
 	for (unsigned i = 0; i < TOWER_CONN_QUIET; i++) bad += tower_conn_preamble(&conn, conn.heard + i);
@@ -802,8 +810,8 @@ static void traffic(void)
 
 int main(void)
 {
-	hex("465b5ce8b199b49faa5f0a2ee238a6bc", sub.key, 16);
-	hex("cd63cb71954a9f4e48a5994e37a02baf", sub.opc, 16);
+	hex("fec86ba6eb707ed08905757b1bb44b8f", sub.key, 16);
+	hex("1006020f0a478bf6b699f15c062e42b3", sub.opc, 16);
 	strcpy(ue.sim.imsi, sub.imsi);
 	memcpy(ue.sim.key, sub.key, 16);
 	memcpy(ue.sim.opc, sub.opc, 16);

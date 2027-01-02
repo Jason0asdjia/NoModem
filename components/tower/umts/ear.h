@@ -12,11 +12,12 @@ enum {
 	EAR_SEG = 512,                /* a knock (random access preamble) in pieces: the phase is kept inside a piece (133 us), the pieces add by power */
 	EAR_SEGS = 4,                 /* so many of its 8 are used */
 	EAR_SLOTS = 30,               /* a message's */
-	EAR_TB = 360,                 /* largest transport block (the other is of 168 bits); CRC 16, 8 tail bits */
+	EAR_TB = 488,                 /* largest transport block (the others: 168, 360 bits); CRC 16, 8 tail bits */
 	EAR_NDATA = 1200,             /* data symbols of 64 chips in a message */
 	EAR_STEPS = EAR_TB + 24,
 };
-#define EAR_KNOCK 5.5f                /* a knock's ratio is above this */
+#define EAR_KNOCK 5.5f                /* a knock's ratio is above this; */
+#define EAR_SURE 12.0f                /* beside a phone on the dedicated channel above this: what it sends comes to 6 now and then, and over and over when it repeats a block; a real knock to 60 and more */
 
 /* ---- the recorder: what the receive stream gives, kept as a ring of bytes: three samples summed into one (5.33 MS/s: the 3.84 Mcps signal and its
  * roll-off fit; 1.39 bytes a chip), I in the byte's upper four bits and Q in the lower four, on a scale whose steps grow (sign and 3 bits: 0.33 to
@@ -66,7 +67,7 @@ struct ear_hit {
 /* Knocks that begin at e[0], e[1], .. e[count - 1] (half a chip apart; e holds 1024 EAR_SEGS + count values): the strongest of signatures 0 to 7. */
 void ear_prach(const struct ear_code *c, const int32_t *e, int count, struct ear_hit *hit);
 
-/* ---- the 20 ms message, one block of 168 or 360 bits ------------------------------------------------------------- */
+/* ---- the 20 ms message, one block of 168, 360 or 488 bits ----------------------------------------------------------- */
 struct ear_sym {                                /* its symbols, slot by slot */
 	float zc[10 * EAR_SLOTS][2];            /* control */
 	int16_t zd[EAR_NDATA][2];               /* data: a quarter of the sums (the noise is 60 of these steps then) */
@@ -79,7 +80,7 @@ struct ear_desk {                               /* work space of one slot: */
 };
 struct ear_msg {
 	uint8_t block[(EAR_TB + 7) / 8];        /* first bit = top bit of block[0] */
-	int size;                               /* the block's bits: 168 or 360, as the TFCI says */
+	int size;                               /* the block's bits: 168, 360 or 488, as the TFCI says */
 	float snr_db, hz;                       /* the pilot over the noise, a control symbol (256 chips); the carrier's offset (within +-7 kHz) */
 	int8_t coded[2 * EAR_STEPS];            /* the soft bits */
 };

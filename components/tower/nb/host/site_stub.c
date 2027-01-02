@@ -7,12 +7,17 @@
 
 #include "nb_site.h"
 
-static struct tower_sub card = {.imsi = "001010000000001", .key = {0x46, 0x5b, 0x5c, 0xe8, 0xb1, 0x99, 0xb4, 0x9f, 0xaa, 0x5f, 0x0a, 0x2e, 0xe2, 0x38, 0xa6, 0xbc},
-	.opc = {0xcd, 0x63, 0xcb, 0x71, 0x95, 0x4a, 0x9f, 0x4e, 0x48, 0xa5, 0x99, 0x4e, 0x37, 0xa0, 0x2b, 0xaf}, .amf = {0x80}, .sqn = 32};
+static struct tower_sub cards[NB_CARDS], card = {.imsi = "001010000000001", .key = {0xfe, 0xc8, 0x6b, 0xa6, 0xeb, 0x70, 0x7e, 0xd0, 0x89, 0x05, 0x75, 0x7b, 0x1b, 0xb4, 0x4b, 0x8f},
+	.opc = {0x10, 0x06, 0x02, 0x0f, 0x0a, 0x47, 0x8b, 0xf6, 0xb6, 0x99, 0xf1, 0x5c, 0x06, 0x2e, 0x42, 0xb3}, .amf = {0x80}, .sqn = 32};
 static void (*say)(const char *);
 void test_say(void (*f)(const char *)) { say = f; }
 static void fill(void *to, size_t n) { for (uint8_t *p = to; n; n--) *p++ = (uint8_t)rand(); }
-void test_begin(unsigned area) { nb_site_begin(&(const struct nb_cell){.pci = (uint16_t)(area + 1), .mcc = 1, .mnc = 1, .tac = (uint16_t)area, .id = 1, .nrs_dbm = -15}, &card, 1, fill); }
+/* devices: so many cards, 001010000000001 and on, with one key. */
+void test_begin(unsigned area, unsigned devices)
+{
+	for (unsigned i = 0; i < devices; i++) cards[i] = card, cards[i].imsi[14] = (char)('1' + i);
+	nb_site_begin(&(const struct nb_cell){.pci = (uint16_t)(area + 1), .mcc = 1, .mnc = 1, .tac = (uint16_t)area, .id = 1, .nrs_dbm = -15}, cards, devices, fill);
+}
 void test_heard(uint32_t n, struct nb_air *a) { struct nb_heard h; nb_site_listen(n, a, &h), nb_site_heard(&h); }
 int sdr_console_printf(const char *f, ...)
 {

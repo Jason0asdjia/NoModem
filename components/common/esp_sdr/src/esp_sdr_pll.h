@@ -38,12 +38,19 @@ static inline int64_t esp_sdr_pll_word_hz(uint32_t word)
 	return ((int64_t)(32 * 65536 + word) * 234375 + 256) / 512;
 }
 
+/* What the PLL must be asked for to stand at want on a crystal ppb off: want / (1 + ppb). */
+static inline int64_t esp_sdr_pll_asked_hz(int64_t want, int32_t ppb)
+{
+	const int64_t num = want * ppb, den = 1000000000LL + ppb;
+
+	return want - (num + (num < 0 ? -den / 2 : den / 2)) / den;
+}
+
 /* The request, in whole kHz above base_khz, that brings the PLL nearest to want_hz on a crystal ppb off (asking for
  * f / (1 + ppb) gives f), and *err_hz, the PLL minus want_hz with it. */
 static inline int32_t esp_sdr_pll_khz(uint64_t want_hz, uint32_t base_khz, int32_t ppb, int64_t *err_hz)
 {
-	const int64_t want = (int64_t)want_hz, num = want * ppb, den = 1000000000LL + ppb;
-	const int64_t exact = want - (num + (num < 0 ? -den / 2 : den / 2)) / den;
+	const int64_t exact = esp_sdr_pll_asked_hz((int64_t)want_hz, ppb);
 	const int64_t rest = exact - (int64_t)base_khz * 1000;
 	const int32_t near = (int32_t)((rest + (rest < 0 ? -500 : 500)) / 1000);
 	int32_t best = near;
@@ -69,6 +76,19 @@ static inline int32_t esp_sdr_pll_plan(uint32_t mhz, int32_t fofs_khz, int32_t p
 	*pll_khz = mhz * (divided ? 1200U : 1000U);
 	*khz = esp_sdr_pll_khz((uint64_t)((int64_t)*pll_khz * 1000 + (int64_t)fofs_khz * (divided ? 1200 : 1000)), *pll_khz,
 			       ppb, &err);
+	return (int32_t)(divided ? err * 5 / 6 : err);
+}
+
+/* The same without the vendor's call, which takes whole kHz and so reaches only every second or third word: the nearest of all words. A small change of ppb
+ * then moves the carrier by one word, 458 Hz at the PLL, 381 at the RF behind the divider, never by two or three. */
+static inline int32_t esp_sdr_pll_fine(uint32_t mhz, int32_t fofs_khz, int32_t ppb, uint32_t *word)
+{
+	const bool divided = mhz < LO_DIVIDER_BELOW_MHZ;
+	const int64_t exact = esp_sdr_pll_asked_hz((mhz * 1000LL + fofs_khz) * (divided ? 1200 : 1000), ppb);
+	int64_t err;
+
+	*word = (uint32_t)((exact * 512 + 234375 / 2) / 234375 - 32 * 65536);
+	err = esp_sdr_pll_word_hz(*word) - exact;
 	return (int32_t)(divided ? err * 5 / 6 : err);
 }
 

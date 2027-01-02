@@ -24,6 +24,7 @@ menu "LTE network interface"
         int "Largest packet up (bytes)"
         range 80 1500
         default 576 if LTE_RADIO_5G || LTE_RADIO_3G
+        default 1280 if LTE_RADIO_DECT
         default 80
         help
             4G: two under way must fit the record of what may go again (40 pieces, 8 bit offsets): 80.
@@ -31,7 +32,7 @@ menu "LTE network interface"
     config LTE_NETIF_STACK
         int "The radio task's stack (bytes)"
         default 20480 if LTE_RADIO_5G
-        default 8192 if LTE_RADIO_3G
+        default 8192 if LTE_RADIO_3G || LTE_RADIO_DECT
         default 16384
 
     config LTE_NETIF_RETRY_FAST

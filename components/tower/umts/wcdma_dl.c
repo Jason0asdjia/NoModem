@@ -113,7 +113,7 @@ int wcdma_dl_init(struct wcdma_dl *c, unsigned psc, void *(*alloc)(size_t bytes)
 			r->n++, prev = at;
 		}
 	}
-	c->job.y = c->y[0], c->job.k = mult;
+	c->job.y = c->y[0], c->job.k = mult, c->ai_slot = TURNS_AICH;
 	return 0;
 }
 
@@ -127,10 +127,12 @@ uint32_t wcdma_page_frame(uint64_t imsi, uint32_t from, uint32_t *pi)
 	return at + 1;
 }
 
-/* Rate matching by repetition (4.2.7.5 with e_ini 1, e_plus 2 n, e_minus 2 more): n + more bits. */
-static int repeated(const uint8_t *x, int n, int more, uint8_t *out)
+/* A block coded, and its rate matching by repetition (4.2.7.5 with e_ini 1, e_plus 2 n, e_minus 2 more): n + more bits. */
+static int repeated(const uint8_t *block, int bits, int more, uint8_t *out)
 {
+	const uint8_t *const x = out + more;    /* in one place: what is written never passes what is read */
 	uint8_t *o = out;
+	const int n = (int)wcdma_encode(block, (unsigned)bits, 16, 2, out + more);
 	for (int m = 0, e = 1; m < n; m++)
 		for (*o++ = x[m], e -= 2 * more; e <= 0; e += 2 * n) *o++ = x[m];
 	return (int)(o - out);
@@ -140,23 +142,24 @@ static void put(uint8_t *out, int at, unsigned bit) { if (bit) out[at >> 3] |= (
 
 void wcdma_frame_code(struct wcdma_frame *fr, uint32_t frame, const uint8_t bch[31], const uint8_t *pch, const uint8_t *fach, int fach_bits, uint32_t pi, const struct dch_cfg *dpch)
 {
-	uint8_t x[2 * (WCDMA_FACH_BIG + 24)], m[1080];
-	const bool big = fach && fach_bits == WCDMA_FACH_BIG;
+	uint8_t m[1080];
+	const int format = !fach ? 0 : fach_bits == WCDMA_FACH_BITS ? 1 : fach_bits == WCDMA_FACH_MID ? 2 : 3;
 	fr->frame = ~0U;
 	memset(fr->bch, 0, sizeof(fr->bch)), memset(fr->sccpch, 0, sizeof(fr->sccpch));
-	(void)wcdma_encode(bch, 246, 16, 2, x);      /* 20 ms: every other bit to each frame; then the second interleaver */
+	(void)wcdma_encode(bch, 246, 16, 2, m);      /* 20 ms: every other bit to each frame; then the second interleaver */
 	for (int col = 0, i = 0; col < 30; col++)
-		for (int row = 0; row < 9; row++, i++) put(fr->bch, i, x[2 * (row * 30 + wcdma_col30[col]) + (frame & 1U)]);
-	/* S-CCPCH, slot format 8: the paging block first, then the FACH's, then nothing (sent as 0). TFCI = blocks of the first + 2 x of the second. */
-	const uint32_t word = wcdma_tfci_word((pch != NULL) + 2U * ((fach != NULL) + big));
+		for (int row = 0; row < 9; row++, i++) put(fr->bch, i, m[2 * (row * 30 + wcdma_col30[col]) + (frame & 1U)]);
+	/* S-CCPCH, slot format 8: the paging block first, then the FACH's, then nothing (sent as 0). TFCI = blocks of the first + 2 x format of the second; 5: 488 bits.
+	 * What is repeated: 4.2.7.2.2.2, by the attributes of block type 5. */
+	const uint32_t word = wcdma_tfci_word(format < 3 ? (pch != NULL) + 2U * (unsigned)format : 5);
 	int n = 0;
 	memset(m, 0, sizeof(m));
-	if (pch) n += repeated(x, (int)wcdma_encode(pch, WCDMA_PCH_BITS, 16, 2, x), 108, m + n);
-	if (fach) n += repeated(x, (int)wcdma_encode(fach, (unsigned)fach_bits, 16, 2, x), big ? 119 : 60, m + n);
-	for (int col = 0, i = 0; col < 30; col++)
+	if (pch) n = repeated(pch, WCDMA_PCH_BITS, 148, m);
+	if (fach) n += repeated(fach, fach_bits, (const int[4]){0, 20, 40, 54}[format], m + n);
+	for (int col = 0, i = 0; n && col < 30; col++)
 		for (int row = 0; row < 36; row++, i++) put(fr->sccpch, 80 * (i / 72) + 8 + i % 72, m[row * 30 + wcdma_col30[col]]);
-	for (int k = 0; k < 120; k++) put(fr->sccpch, 80 * (k / 8) + k % 8, word >> (k & 31) & 1U);
-	fr->dpch_there = !UMTS_TURNS && dpch, fr->dpch_code = dpch && dpch->sf == 8 ? 0xf0f0f0f0U : 0;
+	for (int k = 0; n && k < 120; k++) put(fr->sccpch, 80 * (k / 8) + k % 8, word >> (k & 31) & 1U);
+	fr->dpch_there = dpch != NULL, fr->dpch_code = dpch && dpch->sf == 8 ? 0xf0f0f0f0U : 0;
 	fr->on = n != 0, fr->pi = pi, fr->frame = frame;
 }
 
@@ -195,14 +198,14 @@ static WCDMA_HOT void compose(struct wcdma_dl *c, uint32_t f, unsigned W)
 			on2 = np < 144 ? ~0U : 0, x2 = on2 ? -(pf->pi >> (np >> 3) & 1U) : DUMMY;
 			/* 3: the AICH on C(256,3): 16 symbols, the signature's row of the Hadamard matrix, then 1024 chips off */
 			if (j2 == 0) {
-				if (UMTS_TURNS) { if ((c->ai_on = c->aich && w2 / 160 == TURNS_AICH)) c->ai_sig = c->aich & 15U, c->aich = 0; }
+				if (UMTS_TURNS) { if ((c->ai_on = c->aich && w2 / 160 == c->ai_slot)) c->ai_sig = c->aich & 15U, c->aich = 0; }
 				else c->ai_on = (f / 2 * 15 + w2 / 160) % 12 == WCDMA_RACH_SUBCHANNEL, c->ai_sig = WCDMA_RACH_SIGNATURE;	/* every chance to knock is answered, heard or not */
 			}
 			on3 = c->ai_on && j2 < 128 ? ~0U : 0, x3 = on3 ? -wcdma_parity(c->ai_sig & j2 >> 3) : DUMMY;
 			/* 4: the S-CCPCH on C(64,1) */
-			data = fr->on ? fr->sccpch : NULL;
+			data = fr->on && fr->frame == f ? fr->sccpch : NULL;	/* (not in time: nothing. An old block, an old status among them, would be an error for the phone's RLC) */
 			/* 5: the dedicated channel, whatever its code */
-			dp = !UMTS_TURNS && fr->dpch_there ? c->dpch[f % 4U] : NULL, code = fr->dpch_code;
+			dp = fr->dpch_there && fr->frame == f ? c->dpch[f % 4U] : NULL, code = fr->dpch_code;
 		}
 		const uint32_t a = s_i[W], q = s_q[W], d = a ^ q, c2 = x2 ^ (on2 & -(W >> 1 & 1U)), c3 = x3 ^ (on3 & -((W >> 1 ^ W >> 2) & 1U));
 		uint32_t i1 = 0, q1 = 0, i4 = a ^ ~DUMMY, q4 = q ^ ~DUMMY, i5 = i4, q5 = q4;   /* off: with the other sign than 2 and 3 when they are off */

@@ -51,8 +51,8 @@ phone and as the cell. This is where it stands today:
 ✅ works with equipment we did not build · 🟡 partly, or only between our own boards · ⬜ not yet · – does not apply
 
 **All features** counts the ✅ in a longer list of 15 (also encryption, IP address, 10 minutes on one link, coming back after a lost link and
-more); 🟡 counts as nothing. What was measured is in the [roadmap](docs/roadmap.md). DECT "data" so far is test data and short messages
-between two of our own boards, no internet yet.
+more); 🟡 counts as nothing. What was measured is in the [roadmap](docs/roadmap.md). DECT NR+ so far works between two
+of our own boards only: not proven against a device of another maker.
 
 **Phone** (STA) = the chip joins a network. **Cell** (AP) = phones join the chip. [Help it reach 100 %](#help-it-reach-100-).
 

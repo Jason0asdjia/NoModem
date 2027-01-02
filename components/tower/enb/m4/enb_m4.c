@@ -533,9 +533,11 @@ static bool uplink(const uint8_t *pdu, int len)
 	const uint32_t frame = g.frame;
 	sdr_random_fill(rand16, sizeof(rand16));
 	sdr_atomic_set(&g.busy, 0);   /* a packet for the PC takes 10 ms on the console: the next capture may come meanwhile */
-	const bool texting = g_link.texting;
 	const enum tower_conn_event ev = tower_conn_ul(&g.conn, g.now / 10U, pdu, (size_t)len, rand16);
-	if (texting && !g_link.texting) sdr_console_printf("text: card %u has it\n", g_link.who);
+	for (int i = 0; i < 2; i++) {
+		const char *const news = nr_box_news(&g_kept.boxes[i]);
+		if (news) sdr_console_printf("text: card %d %s\n", i, news);
+	}
 	const bool ours = sdr_atomic_cas(&g.busy, 0, 1);
 	g.stranger |= ev == TOWER_CONN_RES_BAD || (ev == TOWER_CONN_REFUSED && g_link.cause && g.conn.bad_m1 == 0x41);   /* an attach */
 	if (!ours) g.grant_wanted |= g.conn.more;   /* at the next turn (pump) */
@@ -585,7 +587,7 @@ static void detect_task(void *arg)
 				   (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 	}
 #ifdef TOWER_HOST
-	tower_host_console = typed;
+	tower_host_console = typed, tower_host_uplink = 4000;	/* measured with an ordinary phone, 10 MHz */
 #endif
 	for (;;) {
 		sdr_sem_take(&g_found);

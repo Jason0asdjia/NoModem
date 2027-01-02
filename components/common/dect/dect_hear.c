@@ -3,6 +3,7 @@
 #include <esp_sdr/esp_sdr_rx.h>
 
 #include "dect_priv.h"
+#include "lte_phy_internal.h"
 
 /* 16 to 6.912 MS/s, 54 outputs to 125 inputs, by the 20 MHz receiver's vector kernel: 4 outputs from 12 inputs, so 4 taps each: 0.25 + 0.18 cos(pi t / 2),
  * |t| < 2. What it lets fold into the channel lies 6.9 MHz away and more, 26 dB down. */
@@ -280,15 +281,35 @@ int dect_control(struct dect_heard *h, void *work, int16_t *room)
 	return h->type;
 }
 
+/* Every second symbol with data, on either core. */
+struct half { const struct dect_heard *h; int first; int8_t *soft; int16_t *room; };
+static void half(void *arg)
+{
+	struct half *const j = arg;
+	const int bps = dect_bps[j->h->shape.mcs], end = 5 * j->h->shape.subslots - 1;
+	int8_t *to = j->soft;
+	for (int l = 3; l < end; l++) {
+		int bits = 0;
+		for (int i = 0; i < tones; i++) bits += is_pilot(l, i) ? 0 : bps;
+		if ((l & 1) == j->first) (void)soften(j->h, l, bps, to, j->room);
+		to += bits;
+	}
+	j->soft = to;
+}
+
 int dect_block(struct dect_heard *h, uint32_t network, uint8_t *out, void *work, int16_t *room)
 {
 	const struct dect_blocks b = dect_blocks(h->shape);
 	const int bps = dect_bps[h->shape.mcs], size = dect_bytes(h->shape);
-	int8_t *const soft = work, *end = soft;
+	int8_t *const soft = work;
 	uint8_t *const code = (uint8_t *)work + DECT_CODED, *const block = code + DECT_CODED / 8, *const mem = (uint8_t *)work + ((DECT_CODED + DECT_CODED / 8 + 256 + 15) & ~15);
 	if (h->shape.subslots < 2) return 0;
 	channel(h, h->shape.subslots, room);
-	for (int l = 3; l < 5 * h->shape.subslots - 1; l++) end = soften(h, l, bps, end, room);
+	struct half here = {h, 1, soft, room}, there = {h, 0, soft, room + DECT_ROOM};
+	const bool both = sdr_phy_worker_start() == 0 && sdr_phy_worker_submit_if_idle(half, &there);
+	half(&here);
+	both ? sdr_phy_worker_join() : half(&there);
+	const int8_t *const end = here.soft;
 	memset(code, 0, DECT_CODED / 8);
 	srsran_sequence_apply_packed(code, code, (uint32_t)(end - soft), dect_scrambling(h->type, network));
 	uint32_t whole = 0, any = 0;
